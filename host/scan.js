@@ -468,6 +468,173 @@ export function extractResultMediaFiles(logText) {
   return files
 }
 
+/** python 脚本在 GBK 控制台里 print 中文路径后，宿主按 UTF-8 收到时留下的替换字符。 */
+const MOJIBAKE_CHAR = '\uFFFD'
+
+/**
+ * 复原被编码破坏的媒体绝对路径（2026-11-29）。
+ *
+ * 现场：脚本在 GBK 控制台 print 中文路径，宿主按 UTF-8 收，
+ * `G:\DSH产出\p3-deliver\film\assets\audio\sfx.wav` 变成
+ * `G:\DSH????\p3-deliver\film\assets\audio\sfx.wav`（`????` 实为 U+FFFD）。
+ * 坏段只在开头（目录名），后面的相对尾部是完好的 —— 丢掉坏段，
+ * 把尾部依次拼回每个扫描根，真实文件就能重新对上。
+ *
+ * 为什么不做「模糊搜索」：坏段后面可能接任意层级，拼根是最小假设；
+ * 拼错的结果会被调用方的 stat + 30 分钟窗口挡掉，不会误收。
+ *
+ * @param candidate - 日志里出现的候选路径。
+ * @param roots - 已解析的扫描根（绝对路径）。
+ * @returns 候选真实路径（可能多个、可能都不存在，交给调用方判定）。
+ */
+export function repairMojibakeMediaPath(candidate, roots) {
+  const text = String(candidate ?? '')
+  if (!text.includes(MOJIBAKE_CHAR) || !Array.isArray(roots) || roots.length === 0) return []
+  const segs = text.split(/[\\/]+/).filter((s) => s !== '')
+  const badAt = segs.findIndex((s) => s.includes(MOJIBAKE_CHAR))
+  // 坏段必须在中间或开头之后还有尾巴：整段都坏了就无可复原。
+  if (badAt < 0 || badAt >= segs.length - 1) return []
+  const tail = segs.slice(badAt + 1).join(path.sep)
+  if (tail === '') return []
+  const out = []
+  for (const root of roots) {
+    try {
+      const p = path.join(root, tail)
+      if (!out.includes(p)) out.push(p)
+    } catch { /* 非法根忽略 */ }
+  }
+  return out
+}
+
+/** 全根「媒体文件名 → 绝对路径列表」索引缓存：同一批 roots 60 秒内复用，别每次 refresh 都走全树。 */
+const BARE_MEDIA_INDEX_TTL_MS = 60 * 1000
+const bareMediaIndexCache = new Map()
+const BARE_INDEX_SKIP = new Set(['node_modules', '.git', '.dsh', '__pycache__', '$RECYCLE.BIN', 'System Volume Information'])
+const BARE_INDEX_MAX_DEPTH = 7
+const BARE_INDEX_MAX_HITS = 40
+
+/**
+ * 建「媒体文件名 → 路径」索引（2026-11-29）。
+ *
+ * 用途：命令结果里只打印了裸文件名（`narration.wav: ok`），既没有目录也没有通配符，
+ * 精确配对无从下手。此时按文件名在扫描根里找，再用 mtime 与命令时刻的 30 分钟窗口收敛。
+ *
+ * 成本实测（G:\DSH产出 + G:\DSH任务文件）：3143 目录 / 38632 文件 / 425ms；
+ * 加缓存后同一批 refresh 只付一次。
+ *
+ * freshAfter 是「必须覆盖到的最早命令时刻」：命令发生在索引建立之后，
+ * 索引里必然没有它刚写出的文件。所以缓存只有在 `at >= freshAfter` 时才算有效
+ * —— 否则新生成的音频会被 60 秒缓存挡住，老板看到的就是「生成完不出现」。
+ */
+async function buildBareMediaIndex(roots, extSet, freshAfter = 0) {
+  const key = roots.join('|') + '::' + Array.from(extSet).sort().join(',')
+  const now = Date.now()
+  const hit = bareMediaIndexCache.get(key)
+  if (hit !== undefined && hit.at >= freshAfter && now - hit.at < BARE_MEDIA_INDEX_TTL_MS) return hit.map
+  const map = new Map()
+  const walk = async (dir, depth) => {
+    if (depth > BARE_INDEX_MAX_DEPTH) return
+    let ents
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }) } catch { return }
+    for (const e of ents) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (!BARE_INDEX_SKIP.has(e.name)) await walk(p, depth + 1)
+        continue
+      }
+      if (!e.isFile()) continue
+      if (!extSet.has(path.extname(e.name).toLowerCase())) continue
+      const k = e.name.toLowerCase()
+      const arr = map.get(k)
+      if (arr === undefined) map.set(k, [p])
+      else if (arr.length < BARE_INDEX_MAX_HITS) arr.push(p)
+    }
+  }
+  for (const r of roots) await walk(r, 0)
+  bareMediaIndexCache.set(key, { at: now, map })
+  // 缓存别无限长：留最近 4 批 roots 就够。
+  if (bareMediaIndexCache.size > 4) {
+    const oldest = Array.from(bareMediaIndexCache.entries()).sort((a, b) => a[1].at - b[1].at)[0]
+    if (oldest !== undefined) bareMediaIndexCache.delete(oldest[0])
+  }
+  return map
+}
+
+/**
+ * 收集「精确配对失败的媒体证据」（2026-11-29）。
+ *
+ * 与 extractResultMediaFiles 的关系：那个函数只认「裸名 + 绝对路径同现」的精确配对，
+ * 本函数专收它漏掉的两种现场：
+ *   ① 绝对路径本身被编码破坏（含 U+FFFD）→ 交给 repairMojibakeMediaPath 复原；
+ *   ② 只有裸名、没有可用绝对路径 → 交给全根索引 + 时间窗兜底。
+ * 判据依然钉在「命令类调用的 tool/result」上，不碰聊天正文。
+ *
+ * @returns 每条形如 { callTime, mojibake: string[], bare: string[] }
+ */
+export function extractLooseMediaEvidence(logText) {
+  const rows = []
+  if (typeof logText !== 'string' || logText === '') return rows
+  const MEDIA_EXT = /\.(?:mp3|wav|m4a|aac|flac|ogg|oga|opus|wma|mp4|webm|mov|m4v|mkv|avi|ogv)$/i
+  const BARE_MEDIA = /(?:^|[\s"'=（(,，:：])([^\s"'\\/|&;<>]*\.(?:mp3|wav|m4a|aac|flac|ogg|oga|opus|wma|mp4|webm|mov|m4v|mkv|avi|ogv))\b/gi
+  const ABS_PATH = /[A-Za-z]:[\\/][^\s"'|&;<>()*?]+/g
+
+  const calls = new Map()
+  for (const line of logText.split('\n')) {
+    if (line === '' || !line.includes('tool/call')) continue
+    let record
+    try { record = JSON.parse(line) } catch { continue }
+    if (record?.type !== 'tool/call' || !BASH_TOOLS.has(record?.data?.name)) continue
+    const id = String(record?.data?.callId ?? '')
+    if (id === '') continue
+    calls.set(id, typeof record.time === 'number' ? record.time : 0)
+  }
+  if (calls.size === 0) return rows
+
+  for (const line of logText.split('\n')) {
+    if (line === '' || !line.includes('tool/result')) continue
+    let record
+    try { record = JSON.parse(line) } catch { continue }
+    if (record?.type !== 'tool/result') continue
+    const msg = record?.data?.message
+    const rid = String(msg?.source?.callId ?? msg?.toolCallId ?? record?.data?.toolCallId ?? '')
+    if (rid === '' || !calls.has(rid)) continue
+    const parts = Array.isArray(msg?.content) ? msg.content : []
+    let text = ''
+    for (const p of parts) {
+      if (p && typeof p.text === 'string') text += `${p.text}\n`
+    }
+    if (text === '') continue
+
+    const bare = new Set()
+    for (const m of text.matchAll(BARE_MEDIA)) {
+      const name = String(m[1] ?? '').toLowerCase()
+      if (name !== '') bare.add(name)
+    }
+    // 注意：这里**不能**因为 bare 为空就跳过。脚本直接 print 完整路径时，
+    // 媒体名第一次出现就在路径里，裸名集合本来就是空的，
+    // 正是靠 mojibake 分支把它救回来（2026-11-29 实测）。
+    const mojibake = []
+    const paired = new Set()
+    for (const m of text.matchAll(ABS_PATH)) {
+      const candidate = String(m[0]).replace(/[\\/]+$/, '').replace(/[.,;:，。；、]+$/, '')
+      if (!MEDIA_EXT.test(candidate)) continue
+      const base = path.basename(candidate).toLowerCase()
+      if (candidate.includes(MOJIBAKE_CHAR)) {
+        mojibake.push(candidate)
+        paired.add(base)
+        continue
+      }
+      paired.add(base)
+    }
+    const unpaired = []
+    for (const name of bare) if (!paired.has(name)) unpaired.push(name)
+    if (mojibake.length === 0 && unpaired.length === 0) continue
+    rows.push({ callTime: calls.get(rid) || 0, mojibake, bare: unpaired })
+  }
+  return rows
+}
+
+
 /**
  * 从会话日志首行解析会话开始时间（createdAt）。
  * @param logText - 解压后的日志文本。
@@ -560,30 +727,46 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
   // 11-24 的 cd + 通配符补丁认不到。把「命令刚产出的精确媒体文件」并进资产表：
   // 精确白名单，不做目录级放宽，避免连带吸进同目录的老文件。
   const resultMediaExt = new Set((opts.mediaExtensions ?? []).map((e) => String(e).toLowerCase()))
-  const mergeResultMedia = (text) => {
-    for (const [abs, callTime] of extractResultMediaFiles(text)) {
-      if (allAssets.has(abs) || !(callTime > 0)) continue
-      if (!resultMediaExt.has(path.extname(abs).toLowerCase())) continue
-      let st
-      try { st = statSync(abs) } catch { continue }
-      if (!st.isFile()) continue
-      // 只收「命令刚跑完时产出」的媒体：长会话里历史调试输出提到的老音频
-      // 与命令时刻差着好几天，一律挡掉。
-      if (Math.abs(st.mtimeMs - callTime) > RESULT_MEDIA_WINDOW_MS) continue
-      allAssets.set(abs, {
-        presented: false, written: true, viewed: false, bashMentioned: true,
-        lastMs: callTime,
-      })
+  const addResultMedia = (abs, callTime) => {
+    if (allAssets.has(abs) || !(callTime > 0)) return
+    if (!resultMediaExt.has(path.extname(abs).toLowerCase())) return
+    let st
+    try { st = statSync(abs) } catch { return }
+    if (!st.isFile()) return
+    // 只收「命令刚跑完时产出」的媒体：长会话里历史调试输出提到的老音频
+    // 与命令时刻差着好几天，一律挡掉。
+    if (Math.abs(st.mtimeMs - callTime) > RESULT_MEDIA_WINDOW_MS) return
+    allAssets.set(abs, {
+      presented: false, written: true, viewed: false, bashMentioned: true,
+      lastMs: callTime,
+    })
+  }
+  // 2026-11-29：脚本在 GBK 控制台里 print 中文路径 → 日志里只剩 U+FFFD，
+  // 精确配对必然失败；命令结果只给裸名（`narration.wav: ok`）时也无从拼路径。
+  // 两条补救都挂在这里，判据仍是「命令时刻 ±30 分钟内的真实文件」，不做目录级放宽。
+  const mergeResultMedia = async (text) => {
+    for (const [abs, callTime] of extractResultMediaFiles(text)) addResultMedia(abs, callTime)
+    for (const ev of extractLooseMediaEvidence(text)) {
+      for (const bad of ev.mojibake) {
+        for (const fixed of repairMojibakeMediaPath(bad, roots)) addResultMedia(fixed, ev.callTime)
+      }
+      if (ev.bare.length === 0) continue
+      // 每次都问一次：buildBareMediaIndex 内部按 freshAfter 判缓存是否过期，
+      // 刚跑完的命令一定会触发重建，不会让新文件被旧索引挡住。
+      const bareIndex = await buildBareMediaIndex(roots, resultMediaExt, ev.callTime)
+      for (const name of ev.bare) {
+        for (const p of bareIndex.get(name) ?? []) addResultMedia(p, ev.callTime)
+      }
     }
   }
-  mergeResultMedia(logText)
+  await mergeResultMedia(logText)
 
   // 修法 C：合并所有子会话（子智能体）的产出路径
   const subLogs = await findSubSessionLogs(sessionsDir, sessionId)
   for (const subLog of subLogs) {
     const subText = await readSessionLogText(subLog)
     if (subText === '') continue
-    mergeResultMedia(subText)
+    await mergeResultMedia(subText)
     for (const [abs, info] of extractAssetInfo(subText, sessionStartMs)) {
       const existing = allAssets.get(abs)
       if (existing) {
