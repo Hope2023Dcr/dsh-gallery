@@ -7028,8 +7028,12 @@ ${absPath}
         }
       }, [node, item.relPath, limiter])
 
-      const dims = item.width !== null && item.height !== null
-        ? format(t('dims'), { w: item.width, h: item.height })
+      // v1.6.8：交付项的宽高可能缺失（null/undefined）；旧判断 `!== null`
+      // 会让 undefined 漏过去，format 后显示成 `(w) × (h)`。必须是有效正数才显示。
+      const cardW = Number(item.width)
+      const cardH = Number(item.height)
+      const dims = cardW > 0 && cardH > 0
+        ? format(t('dims'), { w: cardW, h: cardH })
         : t('dimsUnknown')
 
       // v1.6.3：同名文件 → 显示「同名 N 份 · 所在目录」，让两份真文件一眼可分
@@ -11124,6 +11128,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           absPath: absPath ?? (typeof item?.absPath === 'string' && item.absPath !== ''
             ? item.absPath
             : buildAbsPath(view.status === 'ready' ? view.data.root : '', item.relPath)),
+          // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 移动 / 改标签会打到原文件，
+          // 只留查看 / 引用 / 标记。判据用 relPath 前缀，与宿主路由一致。
+          isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@'),
           x: event.clientX,
           y: event.clientY,
         })
@@ -13480,17 +13487,23 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               h('span', { key: 'hint', title: t('deliveredHint'), className: 'dg-hintDot' }, '?'),
             ]),
             h('div', { className: 'dg-grid', key: 'grid' }, deliveredItems.map((item) => {
-              const open = () => { window.open(mediaUrlOf(item.relPath, item.mtime), '_blank') }
+              // v1.6.8 修正：交付卡片接回面板内查看 / 引用 / 标记。
+              // relPath 带 @@delivery@@ 前缀，raw / marks / media 路由都认它；
+              // 删除 / 隐藏 / 移动 / 改标签在右键菜单里单独屏蔽，绝不碰原文件。
               const inner = kind === 'media'
                 ? h(MediaCard, {
                     key: item.relPath, item, t, limiter: limiter.current,
-                    absPath: item.absPath, onPlay: open,
-                    onDoubleClick: undefined, onContextMenu: undefined,
+                    absPath: item.absPath,
+                    onPlay: (target) => setMediaPlaying(target),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
                   })
                 : h(Card, {
                     key: item.relPath, item, t, limiter: limiter.current,
-                    nameCounts: new Map(), onOpen: open,
-                    onDoubleClick: undefined, onContextMenu: undefined,
+                    nameCounts: new Map(),
+                    onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
                   })
               return h('div', {
                 className: 'dg-cardWrap dg-deliveredWrap',
@@ -13967,6 +13980,19 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         .then(() => { void refresh() })
                         .catch((e) => console.warn('dsh-gallery: 恢复自动标签失败', e))
                     },
+                  }
+                : {}),
+              // v1.6.8：交付项在产出根之外 —— 删除 / 隐藏 / 定位 / 复制文件本体 /
+              // 改标签都会打到技能目录里的原文件，一律屏蔽；只留查看原图 / 写进输入框 / 粘贴。
+              // 标记（批注 / 区域标记）在查看器里做，走 marks 按 relPath 落盘，不碰原文件。
+              ...(ctxMenu.isDelivery === true
+                ? {
+                    onHide: undefined,
+                    onReveal: undefined,
+                    onCopyFile: undefined,
+                    onDelete: undefined,
+                    onEditLabel: undefined,
+                    onResetLabel: undefined,
                   }
                 : {}),
             },

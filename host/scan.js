@@ -4,7 +4,7 @@
  * S1 拆分自 index.js（行为零变化）。
  */
 
-import { promises as fsp, readFileSync, statSync, createReadStream } from 'node:fs'
+import { promises as fsp, readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import { ASSET_CATEGORY, classifyAsset } from './classify.js'
 import { BASH_TOOLS, DEFAULT_SESSIONS_DIR, DSH_HOME, OUTPUT_TOOLS, VIDEO_EXTS, VIEW_IMAGE_EXTS, VIEW_TOOLS } from './constants.js'
@@ -232,6 +232,21 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
       let st
       try { st = statSync(abs) } catch { continue }
       if (!st.isFile() || st.size <= 0) continue
+      // 前端卡片要显示真实宽高；只读文件头（不整图解码），与正常扫描项同一套解析。
+      let width = null
+      let height = null
+      if (VIEW_IMAGE_EXTS.has(ext)) {
+        let fd = null
+        try {
+          fd = openSync(abs, 'r')
+          const head = Buffer.alloc(Math.min(65536, st.size))
+          readSync(fd, head, 0, head.length, 0)
+          const measured = measureImage(head, ext)
+          width = measured?.width ?? null
+          height = measured?.height ?? null
+        } catch { /* 读不到尺寸就留 null，前端显示「尺寸未知」 */ }
+        finally { if (fd !== null) { try { closeSync(fd) } catch {} } }
+      }
       seen.set(key, out.length)
       out.push({
         absPath: abs,
@@ -242,6 +257,8 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
         mediaType: VIDEO_EXTS.includes(ext) ? 'video' : 'image',
         size: st.size,
         mtime: st.mtimeMs,
+        width,
+        height,
         presentedAt: at,
         description: typeof f?.description === 'string' ? f.description : '',
         deliveryAbs: abs,

@@ -32,12 +32,43 @@ test('U3 交付卡片不进批量框选（不写 data-gallery-card-wrap）', () 
   assert.ok(section.includes('draggable: false'))
 })
 
-test('U4 交付卡片只读：没有标签/删除/复制文件入口', () => {
+test('U4 交付卡片可查看/引用/标记，但不挂删除/移动/改标签回调', () => {
   const start = CLIENT.indexOf('const deliveredSectionNode =')
-  const section = CLIENT.slice(start, start + 2600)
+  const section = CLIENT.slice(start, start + 3000)
+  // 2026-12-01 修正：接回面板内查看器、双击引用、右键菜单
+  assert.ok(section.includes('onOpen: (opened, anchorEl) => openViewerByItem(opened, false)'))
+  assert.ok(section.includes('onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) }'))
+  assert.ok(section.includes('onContextMenu: openContextMenu'))
+  assert.equal(section.includes('window.open('), false)
+  // 危险操作不在卡片层挂；由 ctxMenu.isDelivery 在菜单层统一屏蔽
   assert.equal(section.includes('onWriteDraft'), false)
-  assert.equal(section.includes('data-gallery-label-edit'), false)
   assert.equal(section.includes('doCopyAssets'), false)
+  assert.equal(section.includes('data-gallery-label-edit'), false)
+})
+
+test('U7 交付项右键菜单屏蔽删除/隐藏/定位/复制文件/改标签', () => {
+  assert.ok(CLIENT.includes("isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@')"))
+  const start = CLIENT.indexOf('...(ctxMenu.isDelivery === true')
+  assert.ok(start > 0)
+  const block = CLIENT.slice(start, start + 800)
+  for (const key of ['onHide', 'onReveal', 'onCopyFile', 'onDelete', 'onEditLabel', 'onResetLabel']) {
+    assert.ok(block.includes(key + ': undefined'), '应屏蔽 ' + key)
+  }
+  // 保留：查看原图、写进输入框、粘贴
+  assert.ok(CLIENT.includes('onOpenOriginal: isImageItem(ctxMenu.item)'))
+  assert.ok(CLIENT.includes('onCopy: () => { writeAssetToComposer(ctxMenu.item, ctxMenu.absPath) }'))
+})
+
+test('U8 尺寸占位符：无效宽高显示「尺寸未知」而非 (w) × (h)', () => {
+  const start = CLIENT.indexOf('const cardW = Number(item.width)')
+  assert.ok(start > 0)
+  const block = CLIENT.slice(start, start + 260)
+  assert.ok(block.includes('cardW > 0 && cardH > 0'))
+  assert.ok(block.includes("t('dimsUnknown')"))
+  // 宿主给交付项补真实宽高（只读文件头）
+  assert.ok(SCAN.includes('if (VIEW_IMAGE_EXTS.has(ext))'))
+  assert.ok(SCAN.includes('const measured = measureImage(head, ext)'))
+  assert.ok(/width,\s*\r?\n\s*height,/.test(SCAN))
 })
 
 test('U5 宿主把交付数据只在当前对话视图下发', () => {
