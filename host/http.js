@@ -217,7 +217,7 @@ function slimGroups(value, pageSize) {
     }),
   }
 }
-import { resolveReadable, serveMedia, contentTypeFor } from './media.js'
+import { resolveReadable, resolveDeliveryAbsolute, serveMedia, contentTypeFor } from './media.js'
 
 /**
  * 资产变动追踪器（增量刷新）。由 index.js 注入；未注入时为 null，
@@ -595,8 +595,13 @@ export function registerMediaRoute(ctx, config) {
           const url = new URL(req.url ?? '/', 'http://dsh.internal')
 
           const relPath = url.searchParams.get('path') ?? ''
+          // v1.6.8：交付文件在产出根外，用特殊前缀携带绝对路径（只读白名单）
+          const DELIVERY_PREFIX = '@@delivery@@'
+          const deliveryAbs = relPath.startsWith(DELIVERY_PREFIX)
+            ? decodeURIComponent(relPath.slice(DELIVERY_PREFIX.length))
+            : (url.searchParams.get('abs') ?? '')
 
-          if (relPath === '') {
+          if (relPath === '' && deliveryAbs === '') {
 
             res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
 
@@ -610,7 +615,9 @@ export function registerMediaRoute(ctx, config) {
 
           // ---- 防护 1：路径白名单 ----
 
-          const found = await resolveReadable(resolved.roots, relPath, resolved, resolved.maxMediaBytes)
+          const found = deliveryAbs !== ''
+            ? await resolveDeliveryAbsolute(deliveryAbs, resolved.maxMediaBytes)
+            : await resolveReadable(resolved.roots, relPath, resolved, resolved.maxMediaBytes)
 
           if (found === null) {
 
@@ -1451,7 +1458,10 @@ export function registerOpsRoute(ctx, config) {
 
             // raw 要给播放器取整个文件，必须用媒体上限（默认 200MB）。
             // 不传 byteCap 会回退到 maxImageBytes（64MB）—— 127MB 视频会被判「不可读」→ 404。
-            const found = await resolveReadable(resolved.roots, body?.path, resolved, resolved.maxMediaBytes)
+            const rawPath = String(body?.path ?? '')
+            const found = rawPath.startsWith('@@delivery@@')
+              ? await resolveDeliveryAbsolute(decodeURIComponent(rawPath.slice('@@delivery@@'.length)), resolved.maxMediaBytes)
+              : await resolveReadable(resolved.roots, body?.path, resolved, resolved.maxMediaBytes)
 
             if (found === null) return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
 

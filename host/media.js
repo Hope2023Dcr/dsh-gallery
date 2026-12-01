@@ -120,3 +120,41 @@ export function contentTypeFor(ext) {
 }
 
 /** 统一 JSON 响应。 */
+
+/**
+ * v1.6.8：对话交付路径的临时读白名单。
+ *
+ * 只由 scanGallery 在扫描「当前对话」时登记：present 到产出根外的媒体文件。
+ * 媒体路由 / raw 操作要按绝对路径读盘时先在这里核对，避免把任意本地路径
+ * 变成可通过插件 HTTP 接口读取的通道。30 分钟自动过期，重启进程即清空。
+ */
+const deliveryAllowMap = new Map()
+const DELIVERY_ALLOW_TTL_MS = 30 * 60 * 1000
+
+export function rememberDeliveryPaths(paths) {
+  const now = Date.now()
+  if (Array.isArray(paths)) {
+    for (const raw of paths) {
+      if (typeof raw !== 'string' || raw === '') continue
+      try { deliveryAllowMap.set(path.resolve(raw).toLowerCase(), now + DELIVERY_ALLOW_TTL_MS) } catch { /* 非法路径忽略 */ }
+    }
+  }
+  for (const [key, exp] of deliveryAllowMap) {
+    if (exp <= now) deliveryAllowMap.delete(key)
+  }
+}
+
+export async function resolveDeliveryAbsolute(rawAbs, byteCap) {
+  if (typeof rawAbs !== 'string' || rawAbs === '') return null
+  let absolute
+  try { absolute = path.resolve(rawAbs) } catch { return null }
+  if (deliveryAllowMap.has(absolute.toLowerCase()) !== true) return null
+  const cap = typeof byteCap === 'number' && byteCap > 0 ? byteCap : 200 * 1024 * 1024
+  try {
+    const stat = await fsp.stat(absolute)
+    if (!stat.isFile() || stat.size <= 0 || stat.size > cap) return null
+    return { absolute, stat }
+  } catch {
+    return null
+  }
+}
