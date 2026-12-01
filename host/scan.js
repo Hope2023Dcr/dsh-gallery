@@ -457,6 +457,61 @@ export function extractCommandMediaDirs(logText) {
 /** 命令结果里的媒体文件，只认「命令刚跑完时产出」的：与命令时刻相差不超过 30 分钟。 */
 export const RESULT_MEDIA_WINDOW_MS = 30 * 60 * 1000
 
+/** `/g/项目/outputs` → `G:\项目\outputs`；Windows 原生路径原样解析。 */
+function normalizeCommandDir(raw) {
+  let s = String(raw ?? '').trim().replace(/[\\/]+$/, '')
+  if (s === '') return ''
+  const posix = /^\/([A-Za-z])\/(.*)$/.exec(s)
+  if (posix) s = `${posix[1].toUpperCase()}:\\${posix[2].replace(/\//g, '\\')}`
+  try { return path.resolve(s) } catch { return '' }
+}
+
+/**
+ * 命令里 cd 到的工作目录：媒体名不出现在结果里时的精确来源（2026-12-01）。
+ *
+ * 现场：render.sh / finalize.py 的结果只打印「日志: ...\finalize.log」，
+ * 媒体文件名根本没出现；而 present 要等老板确认画面后才调用 —— 视频已落盘，
+ * 资产台却要等几十分钟。这里只认「命令文本里明确 cd 过的工作目录」，
+ * 再按命令时刻 ±RESULT_MEDIA_WINDOW_MS 找该目录里真实新写出的媒体。
+ *
+ * 收紧条件：① 只认 BASH_TOOLS 的 tool/call；② 命令必须像媒体处理
+ * （render/finalize/ffmpeg/output/视频 等关键字）；③ 只收 mtime 与命令
+ * 时刻相差 30 分钟内的真实媒体；④ 子目录最多 3 层，跳过缓存/依赖目录。
+ *
+ * @returns Map<lowercase abs dir, { dir: string, at: number }>
+ */
+export function extractCommandWorkDirs(logText) {
+  const dirs = new Map()
+  if (typeof logText !== 'string' || logText === '') return dirs
+  const CD_RE = /\bcd\s+["']?([A-Za-z]:[\\/][^"'\s;|&]+|\/[A-Za-z][\\/][^"'\s;|&]+)["']?/g
+  const MEDIA_HINT = /\b(?:render|finalize|ffmpeg|compose|output|outputs|video)\b|\.mp4\b|\.mov\b|\.webm\b|视频|渲染/i
+  for (const line of logText.split('\n')) {
+    if (line === '' || !line.includes('tool/call')) continue
+    let record
+    try { record = JSON.parse(line) } catch { continue }
+    if (record?.type !== 'tool/call' || !BASH_TOOLS.has(record?.data?.name)) continue
+    let args
+    try { args = JSON.parse(record?.data?.arguments) } catch { continue }
+    const cmd = String(args?.command ?? '')
+    if (cmd === '' || !MEDIA_HINT.test(cmd)) continue
+    const at = typeof record.time === 'number' ? record.time : 0
+    if (!(at > 0)) continue
+    for (const m of cmd.matchAll(CD_RE)) {
+      const dir = normalizeCommandDir(String(m[1] ?? ''))
+      if (dir === '') continue
+      const key = dir.toLowerCase()
+      const prev = dirs.get(key)
+      if (prev === undefined || at > prev.at) dirs.set(key, { dir, at })
+    }
+  }
+  if (dirs.size > 16) {
+    const recent = [...dirs.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 16)
+    return new Map(recent)
+  }
+  return dirs
+}
+
+
 /**
  * 从「命令执行结果」里提取脚本刚产出的媒体文件（2026-11-26）。
  *
@@ -842,6 +897,31 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     }
   }
   await mergeResultMedia(logText)
+
+  // 2026-12-01：命令结果没写媒体名（只写日志路径），等 present 才显示 → 太晚。
+  // 只把命令 cd 过的工作目录里、命令时刻 ±30 分钟真实写出的媒体按精确路径收进来。
+  // 此时还没 present，分类自然是「过程稿」；老板交付后 present 会覆盖成「成片」。
+  const WORK_DIR_SKIP = new Set(['node_modules', '.git', '.dsh', '__pycache__', '$RECYCLE.BIN', 'System Volume Information', 'venv', '.venv'])
+  const mergeCommandWorkMedia = async (text) => {
+    for (const { dir, at } of extractCommandWorkDirs(text).values()) {
+      if (!roots.some((r) => isInside(r, dir))) continue
+      const walk = async (cur, depth) => {
+        if (depth > 3) return
+        let ents
+        try { ents = await fsp.readdir(cur, { withFileTypes: true }) } catch { return }
+        for (const e of ents) {
+          if (e.isDirectory()) {
+            if (!WORK_DIR_SKIP.has(e.name)) await walk(path.join(cur, e.name), depth + 1)
+            continue
+          }
+          if (!e.isFile() || !resultMediaExt.has(path.extname(e.name).toLowerCase())) continue
+          addResultMedia(path.join(cur, e.name), at)
+        }
+      }
+      await walk(dir, 0)
+    }
+  }
+  await mergeCommandWorkMedia(logText)
   // v1.6.8：本会话 present 过、但落在产出根之外的媒体（对话交付，只读引用）。
   const presentedDeliveries = extractPresentedDeliveries(logText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)
 
@@ -851,6 +931,7 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     const subText = await readSessionLogText(subLog)
     if (subText === '') continue
     await mergeResultMedia(subText)
+    await mergeCommandWorkMedia(subText)
     for (const d of extractPresentedDeliveries(subText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)) {
       if (!presentedDeliveries.some((x) => x.absPath.toLowerCase() === d.absPath.toLowerCase())) presentedDeliveries.push(d)
     }
