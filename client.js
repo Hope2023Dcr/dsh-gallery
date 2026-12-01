@@ -907,6 +907,10 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: '当前对话',
       scopeGlobalHint: '按对话分组的全部产出',
       scopeSessionHint: '仅本对话产出过的文件',
+      // v1.6.8：对话交付（present 到产出根外的文件，只读引用）
+      deliveredSection: '对话交付',
+      deliveredBadge: '引用',
+      deliveredHint: '助手在对话里交付的文件，不在产出目录内；只读，不提供删除或移动',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
       inheritedDeleteWarn: '此文件继承自主线，删除将从源对话资产同步删除',
@@ -1441,6 +1445,9 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: 'This chat',
       scopeGlobalHint: 'All outputs, grouped by conversation',
       scopeSessionHint: 'Only files produced in this chat',
+      deliveredSection: 'Shared in chat',
+      deliveredBadge: 'Reference',
+      deliveredHint: 'File shared by the assistant in this chat, outside the output folders; read-only',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
       inheritedDeleteWarn: 'Inherited from the parent chat — deleting it will also remove it from the source chat’s assets',
@@ -3020,6 +3027,15 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-hiddenArrowOpen { transform: rotate(90deg); }
 .dg-hiddenCount { margin-left: auto; font-size: 11px; color: var(--dsw-alias-label-secondary); }
 .dg-hiddenHint { padding: 6px 2px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+/* v1.6.8：对话交付分区 —— 只读引用，虚线边框区别于产出 */
+.dg-deliveredSection { margin: 8px 12px 12px; }
+.dg-deliveredHead { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; opacity: .8; }
+.dg-deliveredWrap { position: relative; border: 1px dashed #6b5bd2; border-radius: 8px; }
+.dg-deliveredBadge {
+  position: absolute; left: 6px; bottom: 6px; z-index: 8;
+  padding: 1px 6px; border-radius: 4px; font-size: 10px; line-height: 15px;
+  color: #fff; background: #6b5bd2; box-shadow: 0 1px 3px rgba(0,0,0,.35);
+}
 .dg-inheritedBadge,
 .dg-sharedBadge {
   position: absolute;
@@ -7012,8 +7028,12 @@ ${absPath}
         }
       }, [node, item.relPath, limiter])
 
-      const dims = item.width !== null && item.height !== null
-        ? format(t('dims'), { w: item.width, h: item.height })
+      // v1.6.8：交付项的宽高可能缺失（null/undefined）；旧判断 `!== null`
+      // 会让 undefined 漏过去，format 后显示成 `(w) × (h)`。必须是有效正数才显示。
+      const cardW = Number(item.width)
+      const cardH = Number(item.height)
+      const dims = cardW > 0 && cardH > 0
+        ? format(t('dims'), { w: cardW, h: cardH })
         : t('dimsUnknown')
 
       // v1.6.3：同名文件 → 显示「同名 N 份 · 所在目录」，让两份真文件一眼可分
@@ -11108,6 +11128,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           absPath: absPath ?? (typeof item?.absPath === 'string' && item.absPath !== ''
             ? item.absPath
             : buildAbsPath(view.status === 'ready' ? view.data.root : '', item.relPath)),
+          // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 移动 / 改标签会打到原文件，
+          // 只留查看 / 引用 / 标记。判据用 relPath 前缀，与宿主路由一致。
+          isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@'),
           x: event.clientX,
           y: event.clientY,
         })
@@ -12177,6 +12200,18 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         return undefined
       }, [data])
       const items = data?.items ?? []
+      /**
+       * v1.6.8：对话交付 —— 助手 present 过、但落在产出根之外的媒体。
+       * 只在「当前对话」视图出现；只读，不进批量 / 标记 / 删除，也不进全局资产。
+       */
+      const deliveredItems = scope === 'session' && Array.isArray(data?.delivered)
+        ? data.delivered.filter((it) => {
+            const ext = String(it?.extension ?? '').toLowerCase()
+            if (kind === 'media') return it?.mediaType === 'video' || /^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
+            if (kind === 'image') return it?.mediaType !== 'video' && !/^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
+            return false
+          })
+        : []
       /**
        * 顶部分类筛选后的可见条目（v0.14.3）。
        * 「当前对话」等非分组视图此前直接渲染 items，点了「定稿 / 素材 / 过程稿」
@@ -13443,6 +13478,47 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
               onOpen: (opened, anchorEl) => openViewer(visibleItems.indexOf(opened), anchorEl, visibleItems),
             }), item, item.relPath))
+      // v1.6.8：对话交付分区。卡片不写 data-gallery-card-wrap，批量框选不命中；
+      // 不挂标签 / 删除按钮，点开只在新标签查看，保持只读。
+      const deliveredSectionNode = deliveredItems.length > 0
+        ? h('div', { className: 'dg-deliveredSection', key: 'deliveredSection' }, [
+            h('div', { className: 'dg-deliveredHead', key: 'head' }, [
+              h('span', { key: 'title' }, t('deliveredSection') + ' · ' + deliveredItems.length),
+              h('span', { key: 'hint', title: t('deliveredHint'), className: 'dg-hintDot' }, '?'),
+            ]),
+            h('div', { className: 'dg-grid', key: 'grid' }, deliveredItems.map((item) => {
+              // v1.6.8 修正：交付卡片接回面板内查看 / 引用 / 标记。
+              // relPath 带 @@delivery@@ 前缀，raw / marks / media 路由都认它；
+              // 删除 / 隐藏 / 移动 / 改标签在右键菜单里单独屏蔽，绝不碰原文件。
+              const inner = kind === 'media'
+                ? h(MediaCard, {
+                    key: item.relPath, item, t, limiter: limiter.current,
+                    absPath: item.absPath,
+                    onPlay: (target) => setMediaPlaying(target),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
+                  })
+                : h(Card, {
+                    key: item.relPath, item, t, limiter: limiter.current,
+                    nameCounts: new Map(),
+                    onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
+                  })
+              return h('div', {
+                className: 'dg-cardWrap dg-deliveredWrap',
+                key: item.relPath + ':wrap',
+                'data-gallery-delivered': '1',
+                draggable: false,
+                title: t('deliveredHint') + '\n' + String(item.absPath ?? ''),
+              }, [
+                inner,
+                h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t('deliveredBadge')),
+              ])
+            })),
+          ])
+        : null
+
         // 网格区外面包一层定位容器，右侧放滚动辅助列（无滚轮场景用）
         body = h('div', {
           className: 'dg-bodyWrap',
@@ -13462,7 +13538,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             onClickCapture: onBodyClickCaptureForMarquee,
           }, [
             marqueeNode,
+            deliveredSectionNode,
             (visibleItems.length > 0
+
               ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}${kind === 'media' ? ' dg-mediaGrid' : ''}`, key: 'grid' }, kind === 'media' ? mediaGridChildren : gridChildren)
               : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
 
@@ -13902,6 +13980,19 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         .then(() => { void refresh() })
                         .catch((e) => console.warn('dsh-gallery: 恢复自动标签失败', e))
                     },
+                  }
+                : {}),
+              // v1.6.8：交付项在产出根之外 —— 删除 / 隐藏 / 定位 / 复制文件本体 /
+              // 改标签都会打到技能目录里的原文件，一律屏蔽；只留查看原图 / 写进输入框 / 粘贴。
+              // 标记（批注 / 区域标记）在查看器里做，走 marks 按 relPath 落盘，不碰原文件。
+              ...(ctxMenu.isDelivery === true
+                ? {
+                    onHide: undefined,
+                    onReveal: undefined,
+                    onCopyFile: undefined,
+                    onDelete: undefined,
+                    onEditLabel: undefined,
+                    onResetLabel: undefined,
                   }
                 : {}),
             },

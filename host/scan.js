@@ -4,7 +4,7 @@
  * S1 拆分自 index.js（行为零变化）。
  */
 
-import { promises as fsp, readFileSync, statSync, createReadStream } from 'node:fs'
+import { promises as fsp, readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import { ASSET_CATEGORY, classifyAsset } from './classify.js'
 import { BASH_TOOLS, DEFAULT_SESSIONS_DIR, DSH_HOME, OUTPUT_TOOLS, VIDEO_EXTS, VIEW_IMAGE_EXTS, VIEW_TOOLS } from './constants.js'
@@ -15,6 +15,7 @@ import { readHiddenList, readHiddenSessions, resolveOptions } from './settings.j
 import { readLabels, LABEL_CATEGORIES } from './labels.js'
 import { readFrames } from './frames.js'
 import { buildSessionIndex, readSessionStates, sessionIndexCacheFileFor } from './session-index.js'
+import { rememberDeliveryPaths } from './media.js'
 
 /**
  * v0.14.7：相对路径的父目录（统一小写；空串表示文件直接躺在 root 下）。
@@ -189,6 +190,87 @@ export function extractAssetInfo(logText, sessionStartMs = 0) {
   return assets
 }
 
+/**
+ * v1.6.8：「对话交付」—— present 到产出根之外的媒体文件。
+ *
+ * 宿主日志里的 deliverables/presented 是结构化记录（type + data.files[{path,description}]），
+ * 比从命令行输出里正则抠路径可靠得多。只收媒体扩展名、真实存在、本会话内交付、
+ * 且落在产出根之外的文件；产出根内的仍走正常扫描，避免同一张图出现两次。
+ */
+export function extractPresentedDeliveries(logText, roots, extSet, sessionStartMs = 0) {
+  const out = []
+  const seen = new Map()
+  if (typeof logText !== 'string' || logText === '') return out
+  for (const line of logText.split('\n')) {
+    if (!line.includes('deliverables/presented')) continue
+    let rec
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec?.type !== 'deliverables/presented') continue
+    const at = Number(rec.time) || 0
+    if (sessionStartMs > 0 && at > 0 && at < sessionStartMs) continue
+    const files = Array.isArray(rec.data?.files) ? rec.data.files : []
+    for (const f of files) {
+      const raw = typeof f === 'string' ? f : f?.path
+      if (typeof raw !== 'string' || raw === '') continue
+      let abs
+      try { abs = path.resolve(raw) } catch { continue }
+      const ext = path.extname(abs).toLowerCase()
+      if (!extSet.has(ext)) continue
+      let inside = false
+      for (const r of roots) { if (isInside(r, abs)) { inside = true; break } }
+      if (inside) continue
+      const key = abs.toLowerCase()
+      if (seen.has(key)) {
+        const prev = out[seen.get(key)]
+        const desc = typeof f?.description === 'string' ? f.description : ''
+        if (prev !== undefined && at >= (prev.presentedAt || 0)) {
+          prev.description = desc
+          prev.presentedAt = at
+        }
+        continue
+      }
+      let st
+      try { st = statSync(abs) } catch { continue }
+      if (!st.isFile() || st.size <= 0) continue
+      // 前端卡片要显示真实宽高；只读文件头（不整图解码），与正常扫描项同一套解析。
+      let width = null
+      let height = null
+      if (VIEW_IMAGE_EXTS.has(ext)) {
+        let fd = null
+        try {
+          fd = openSync(abs, 'r')
+          const head = Buffer.alloc(Math.min(65536, st.size))
+          readSync(fd, head, 0, head.length, 0)
+          const measured = measureImage(head, ext)
+          width = measured?.width ?? null
+          height = measured?.height ?? null
+        } catch { /* 读不到尺寸就留 null，前端显示「尺寸未知」 */ }
+        finally { if (fd !== null) { try { closeSync(fd) } catch {} } }
+      }
+      seen.set(key, out.length)
+      out.push({
+        absPath: abs,
+        // relPath 只是前端的稳定唯一键，绝不参与产出根拼接
+        relPath: '@@delivery@@' + encodeURIComponent(abs),
+        name: path.basename(abs),
+        extension: ext,
+        mediaType: VIDEO_EXTS.includes(ext) ? 'video' : 'image',
+        size: st.size,
+        mtime: st.mtimeMs,
+        width,
+        height,
+        presentedAt: at,
+        description: typeof f?.description === 'string' ? f.description : '',
+        deliveryAbs: abs,
+        category: 'unknown',
+      })
+    }
+  }
+  out.sort((a, b) => (b.presentedAt || b.mtime) - (a.presentedAt || a.mtime))
+  return out
+}
+
+const DELIVERY_MEDIA_EXTS = new Set([...VIEW_IMAGE_EXTS, ...VIDEO_EXTS, '.m4a', '.wav', '.mp3', '.aac', '.flac', '.ogg', '.wma'])
 /**
  * 解析宿主「分叉会话」的继承边界（2026-11-24）。
  *
@@ -374,6 +456,61 @@ export function extractCommandMediaDirs(logText) {
 
 /** 命令结果里的媒体文件，只认「命令刚跑完时产出」的：与命令时刻相差不超过 30 分钟。 */
 export const RESULT_MEDIA_WINDOW_MS = 30 * 60 * 1000
+
+/** `/g/项目/outputs` → `G:\项目\outputs`；Windows 原生路径原样解析。 */
+function normalizeCommandDir(raw) {
+  let s = String(raw ?? '').trim().replace(/[\\/]+$/, '')
+  if (s === '') return ''
+  const posix = /^\/([A-Za-z])\/(.*)$/.exec(s)
+  if (posix) s = `${posix[1].toUpperCase()}:\\${posix[2].replace(/\//g, '\\')}`
+  try { return path.resolve(s) } catch { return '' }
+}
+
+/**
+ * 命令里 cd 到的工作目录：媒体名不出现在结果里时的精确来源（2026-12-01）。
+ *
+ * 现场：render.sh / finalize.py 的结果只打印「日志: ...\finalize.log」，
+ * 媒体文件名根本没出现；而 present 要等老板确认画面后才调用 —— 视频已落盘，
+ * 资产台却要等几十分钟。这里只认「命令文本里明确 cd 过的工作目录」，
+ * 再按命令时刻 ±RESULT_MEDIA_WINDOW_MS 找该目录里真实新写出的媒体。
+ *
+ * 收紧条件：① 只认 BASH_TOOLS 的 tool/call；② 命令必须像媒体处理
+ * （render/finalize/ffmpeg/output/视频 等关键字）；③ 只收 mtime 与命令
+ * 时刻相差 30 分钟内的真实媒体；④ 子目录最多 3 层，跳过缓存/依赖目录。
+ *
+ * @returns Map<lowercase abs dir, { dir: string, at: number }>
+ */
+export function extractCommandWorkDirs(logText) {
+  const dirs = new Map()
+  if (typeof logText !== 'string' || logText === '') return dirs
+  const CD_RE = /\bcd\s+["']?([A-Za-z]:[\\/][^"'\s;|&]+|\/[A-Za-z][\\/][^"'\s;|&]+)["']?/g
+  const MEDIA_HINT = /\b(?:render|finalize|ffmpeg|compose|output|outputs|video)\b|\.mp4\b|\.mov\b|\.webm\b|视频|渲染/i
+  for (const line of logText.split('\n')) {
+    if (line === '' || !line.includes('tool/call')) continue
+    let record
+    try { record = JSON.parse(line) } catch { continue }
+    if (record?.type !== 'tool/call' || !BASH_TOOLS.has(record?.data?.name)) continue
+    let args
+    try { args = JSON.parse(record?.data?.arguments) } catch { continue }
+    const cmd = String(args?.command ?? '')
+    if (cmd === '' || !MEDIA_HINT.test(cmd)) continue
+    const at = typeof record.time === 'number' ? record.time : 0
+    if (!(at > 0)) continue
+    for (const m of cmd.matchAll(CD_RE)) {
+      const dir = normalizeCommandDir(String(m[1] ?? ''))
+      if (dir === '') continue
+      const key = dir.toLowerCase()
+      const prev = dirs.get(key)
+      if (prev === undefined || at > prev.at) dirs.set(key, { dir, at })
+    }
+  }
+  if (dirs.size > 16) {
+    const recent = [...dirs.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 16)
+    return new Map(recent)
+  }
+  return dirs
+}
+
 
 /**
  * 从「命令执行结果」里提取脚本刚产出的媒体文件（2026-11-26）。
@@ -761,12 +898,43 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
   }
   await mergeResultMedia(logText)
 
+  // 2026-12-01：命令结果没写媒体名（只写日志路径），等 present 才显示 → 太晚。
+  // 只把命令 cd 过的工作目录里、命令时刻 ±30 分钟真实写出的媒体按精确路径收进来。
+  // 此时还没 present，分类自然是「过程稿」；老板交付后 present 会覆盖成「成片」。
+  const WORK_DIR_SKIP = new Set(['node_modules', '.git', '.dsh', '__pycache__', '$RECYCLE.BIN', 'System Volume Information', 'venv', '.venv'])
+  const mergeCommandWorkMedia = async (text) => {
+    for (const { dir, at } of extractCommandWorkDirs(text).values()) {
+      if (!roots.some((r) => isInside(r, dir))) continue
+      const walk = async (cur, depth) => {
+        if (depth > 3) return
+        let ents
+        try { ents = await fsp.readdir(cur, { withFileTypes: true }) } catch { return }
+        for (const e of ents) {
+          if (e.isDirectory()) {
+            if (!WORK_DIR_SKIP.has(e.name)) await walk(path.join(cur, e.name), depth + 1)
+            continue
+          }
+          if (!e.isFile() || !resultMediaExt.has(path.extname(e.name).toLowerCase())) continue
+          addResultMedia(path.join(cur, e.name), at)
+        }
+      }
+      await walk(dir, 0)
+    }
+  }
+  await mergeCommandWorkMedia(logText)
+  // v1.6.8：本会话 present 过、但落在产出根之外的媒体（对话交付，只读引用）。
+  const presentedDeliveries = extractPresentedDeliveries(logText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)
+
   // 修法 C：合并所有子会话（子智能体）的产出路径
   const subLogs = await findSubSessionLogs(sessionsDir, sessionId)
   for (const subLog of subLogs) {
     const subText = await readSessionLogText(subLog)
     if (subText === '') continue
     await mergeResultMedia(subText)
+    await mergeCommandWorkMedia(subText)
+    for (const d of extractPresentedDeliveries(subText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)) {
+      if (!presentedDeliveries.some((x) => x.absPath.toLowerCase() === d.absPath.toLowerCase())) presentedDeliveries.push(d)
+    }
     for (const [abs, info] of extractAssetInfo(subText, sessionStartMs)) {
       const existing = allAssets.get(abs)
       if (existing) {
@@ -877,6 +1045,8 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     categoryByRel,
     sessionDirs: [...sessionDirs],
     sessionDirsAbs: [...sessionDirsAbs],
+    // v1.6.8：present 给老板但落在产出根外的媒体，前端只读展示
+    presentedDeliveries,
     subSessions: subLogs.length,
   }
 }
@@ -942,6 +1112,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   // 但不在精确路径白名单里 —— 它们会被自动标为「素材」(input)。
   let sessionDirSet = null
   let sessionStartMs = 0
+  // v1.6.8：当前对话的「对话交付」分区（产出根外的 present 媒体）
+  let delivered = []
   if (isSession) {
     scopeInfo = await resolveSessionScope(config, sessionId, opts.roots)
     sessionStartMs = Number(scopeInfo.sessionStartMs) || 0
@@ -996,6 +1168,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   }
 
   // 会话索引：建立「文件 → 所属对话 + 分类」的映射，供全局按对话分组用
+  delivered = Array.isArray(scopeInfo.presentedDeliveries) ? scopeInfo.presentedDeliveries : []
+
   const sessionsDir = typeof config?.sessionsDir === 'string' && config.sessionsDir !== ''
     ? path.resolve(config.sessionsDir)
     : DEFAULT_SESSIONS_DIR
@@ -1656,6 +1830,10 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     }
   }
 
+  // v1.6.8：只有本次展示过的交付绝对路径才允许媒体路由按 abs 读取，
+  // 30 分钟自动过期；没登记的一律 404。
+  rememberDeliveryPaths(delivered.map((d) => d.absPath))
+
   return {
     kind,
     scope: isSession ? 'session' : 'global',
@@ -1688,6 +1866,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     maxDepth: opts.maxDepth,
     generatedAt: now,
     items: visible,
+    // v1.6.8：当前对话专属的只读交付分区（全局视图恒为空）
+    delivered: isSession ? delivered : [],
     total,
     // 2026-11-15：分类小数字按「本视图全部」算，不能只数第一页 60 张。
     // 全局视图靠 groups[].counts，当前对话视图没有 groups，前端以前只能数 items，
