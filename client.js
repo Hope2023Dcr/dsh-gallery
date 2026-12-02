@@ -12889,7 +12889,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               onClick: () => setSettingsOpen(true),
             }, t('changeRoot'))),
         ])
-      } else if (items.length === 0) {
+      } else if (items.length === 0 && deliveredItems.length === 0) {
+        // v1.6.10：present 交付图不落在产出根内，items 天然为 0 —— 不能只看
+        // items.length 就判空，否则「对话交付」分区被整段吞掉（1.6.8 起的老 bug）。
         // 当前对话为空时，要区分：会话记录没找到 / 日志空 / 找到了但确实没产出
         // 全局为空时，按画廊类型给不同文案（图片 / 文件）
         let emptyText = kind === 'file' ? t('emptyFile')
@@ -13543,7 +13545,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             (visibleItems.length > 0
 
               ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}${kind === 'media' ? ' dg-mediaGrid' : ''}`, key: 'grid' }, kind === 'media' ? mediaGridChildren : gridChildren)
-              : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
+              : deliveredItems.length > 0 ? null
+                : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
 
             data.scan.capped
               ? h('div', { className: 'dg-more', key: 'capped' }, t('capped'))

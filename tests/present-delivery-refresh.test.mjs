@@ -47,7 +47,7 @@ function decompressFrames(buf) {
   return Buffer.concat(parts).toString('utf8')
 }
 
-test('present 条数信号：真实会话日志上 3 次交付 → 计数单调为 3', () => {
+test('present 条数信号：真实会话日志能数出多次交付', () => {
   const log = path.join(
     'C:\\Users\\Administrator\\.dsh\\sessions',
     '--I-DSH-~9910~996E~5E97~5E03~5C40~65B9~6848--',
@@ -55,7 +55,8 @@ test('present 条数信号：真实会话日志上 3 次交付 → 计数单调�
     'session.v4.jsonl.zstd')
   if (!fs.existsSync(log)) return // 换机时不因缺少本机样本而失败
   const text = decompressFrames(fs.readFileSync(log))
-  assert.equal(countPresented(text), 3)
+  // 交付是持续累加的，日志会继续长；只要求能数出多次，不写死具体条数
+  assert.ok(countPresented(text) >= 3, '真实日志应含至少 3 次 present 交付')
 })
 
 test('宿主：changes 轮询带 sessionId，交付条数增加时 bump', () => {
