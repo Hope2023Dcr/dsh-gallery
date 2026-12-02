@@ -1286,6 +1286,15 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     || (isMedia && extraImageEx.has(e))
   )))
   const skipSet = new Set(opts.skipDirs)
+  /**
+   * 2026-12-02：交付项（产出根外）是否属于当前画廊类型。
+   * 直接复用 extSet —— 与资产根内条目同一份白名单，切到「文件 / 音视频」
+   * 视图时统计数字才不会混进图片。
+   */
+  const deliveryKindMatch = (d) => {
+    const ext = String(d?.extension ?? '').toLowerCase()
+    return ext !== '' && extSet.has(ext)
+  }
 
   // 截帧登记（v0.14.3）：新截出来的 PNG 不在任何会话日志里，
   // 靠这份只读登记把它挂回产出它的对话，否则会掉进「历史资产」组。
@@ -1515,6 +1524,10 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   // 2026-11-25：全局视图里「子会话（分叉）继承自主线」的资产绝对路径集合。
   // 分叉会话在资产台（全局视图）同样要看到「继承」角标，口径与当前对话视图一致。
   let globalCurrentInheritedAbsSet = null
+  // 2026-12-02：全局视图里本对话的「本次产出」（产出根外的 present / 脚本产物）。
+  // 只带这一份 —— 历史会话的交付项没扫，也不该扫；当前对话组要把它们算进去，
+  // 否则「这段对话只在根外产出」时，全局列表里整个组都不出现（老板实测）。
+  let globalCurrentDeliveries = []
   if (!isSession && sessionId !== '') {
     const current = await resolveSessionScope(config, sessionId, opts.roots)
     if (current.ok) {
@@ -1563,6 +1576,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       globalCurrentDirs = dirs
       globalCurrentExactRels = exactRels
       globalCurrentCategory = categoryByRel
+      globalCurrentDeliveries = Array.isArray(current.presentedDeliveries) ? current.presentedDeliveries : []
       // 会话索引里可能没有该会话（日志里没有落在扫描目录内的产出），
       // 这时组名会退化成 sessionId 前 8 位。frames.json 的登记带会话标题，补上。
       const indexed = sessionIndex?.get(sessionId) ?? null
@@ -2031,11 +2045,46 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         ...(Array.isArray(item.sessionRefs) ? { sessionRefs: item.sessionRefs } : {}),
       })
     }
+    /**
+     * 2026-12-02：把本对话的「本次产出」并进全局分组。
+     *
+     * 老板实测：某个对话只在产出根外 present / 生成文件（资产根里一张都没有），
+     * 全局资产列表里整个对话组都不出现；点进「当前对话」又是 0 / 0 条 ——
+     * 交付分区里有 13 张，顶部统计却是空的。根因是 groups 只由 matches 构造，
+     * 而交付项永远不在 matches 里。这里按当前 kind 补进去，组、组计数、
+     * 顶部「定稿 / 素材 / 过程稿」才对得上。
+     *
+     * 只补**当前会话**：历史会话的交付项没扫，也不该为一个面板去全库解压日志。
+     */
+    const seenDeliveryRels = new Set(allItemsSummary.map((x) => x.relPath))
+    for (const d of globalCurrentDeliveries) {
+      if (d === null || typeof d !== 'object') continue
+      if (!deliveryKindMatch(d)) continue
+      const rel = String(d.relPath ?? '')
+      if (rel === '' || seenDeliveryRels.has(rel)) continue
+      seenDeliveryRels.add(rel)
+      allItemsSummary.push({
+        absPath: d.absPath,
+        relPath: rel,
+        sessionId: currentRootSid,
+        sessionTitle: currentRootMeta?.title ?? '',
+        sessionCreatedAt: currentRootMeta?.createdAt ?? 0,
+        category: d.category,
+        mtime: d.mtime,
+        width: d.width ?? null,
+        height: d.height ?? null,
+        size: d.size ?? 0,
+        name: d.name,
+        extension: d.extension,
+        ...(d.mediaType !== undefined ? { mediaType: d.mediaType } : {}),
+      })
+    }
   }
 
   // v1.6.8：只有本次展示过的交付绝对路径才允许媒体路由按 abs 读取，
   // 30 分钟自动过期；没登记的一律 404。
-  rememberDeliveryPaths([...delivered, ...referenced].map((d) => d.absPath))
+  // 2026-12-02：全局视图的「当前对话」组也会渲染交付缩略图，同样要登记。
+  rememberDeliveryPaths([...delivered, ...referenced, ...globalCurrentDeliveries].map((d) => d.absPath))
 
   return {
     kind,
@@ -2074,6 +2123,10 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     // 2026-12-02：Agent 读过但没有写出证据的文件，单独给「引用资料」分区
     referenced: isSession ? referenced : [],
     total,
+    // 2026-12-02：本对话「本次产出」里属于当前画廊类型的条数。
+    // 单独给，不动 total —— total 是资产根内条数，分页页码靠它算；
+    // 前端把两者相加显示「62 / 62 条」，交付分区本身不分页。
+    deliveredTotal: (isSession ? delivered : globalCurrentDeliveries).filter(deliveryKindMatch).length,
     // 2026-11-15：分类小数字按「本视图全部」算，不能只数第一页 60 张。
     // 全局视图靠 groups[].counts，当前对话视图没有 groups，前端以前只能数 items，
     // 结果与全局「当前对话」组的小标签对不上（老板 19:18 实测报的）。
@@ -2081,6 +2134,13 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       const c = { final: 0, input: 0, intermediate: 0, unknown: 0 }
       for (const m of matches) {
         const k = String(m?.category ?? 'unknown')
+        if (Object.prototype.hasOwnProperty.call(c, k)) c[k] += 1
+      }
+      // 2026-12-02：交付项也计入 —— 只在产出根外产出的对话，
+      // 以前这里四个数全是 0，顶部统计整行不出现（老板实测）。
+      for (const d of (isSession ? delivered : [])) {
+        if (!deliveryKindMatch(d)) continue
+        const k = String(d?.category ?? 'unknown')
         if (Object.prototype.hasOwnProperty.call(c, k)) c[k] += 1
       }
       return c

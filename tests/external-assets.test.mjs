@@ -87,7 +87,10 @@ test('E5 本机集成：当前对话能把同目录外部图纳入并标素材',
   const g = await scan.scanGallery(config, 'image', 'global', sid, 1)
   const cur = g.groups?.find((x) => x.isCurrent)
   assert.ok(g.total > 0)
-  assert.equal(cur?.fileCount, r.total, '全局当前对话组应包含同目录外部素材')
+  // 2026-12-02：组里现在还含「本次产出」交付（产出根外），
+  // 否则只在根外产出的对话在全局列表里根本不成组。
+  assert.equal(cur?.fileCount, r.total + Number(r.deliveredTotal ?? 0),
+    '全局当前对话组 = 根内条目 + 本次产出交付')
   // v0.14.8 遗留（2026-11-12 18:58 实测）：全局视图把「同目录但会话索引无归属」
   // 的老验证图一律标 input，session 视图按精确白名单把它们标成过程稿，
   // 两视图 category 口径尚未统一（本机实测差 16 张），归属数量则完全一致。
@@ -106,7 +109,8 @@ test('E5 本机集成：当前对话能把同目录外部图纳入并标素材',
   for (const grp of (g.groups ?? [])) {
     for (const f of (grp.files ?? [])) covered.add(f.relPath)
   }
-  assert.equal(covered.size, g.total, '重新归属只搬文件，不能丢文件')
+  assert.equal(covered.size, g.total + Number(g.deliveredTotal ?? 0),
+    '重新归属只搬文件，不能丢文件（本次产出交付同样在组里）')
   const hist = g.groups?.find((x) => x.isHistory)
   assert.ok(hist?.fileCount > 0, '历史资产组仍要保留其它未归属文件')
 })
@@ -160,8 +164,12 @@ test('E7 本机集成：全局「当前对话」组与当前对话视图逐张�
   const s = await scan.scanGallery({}, 'image', 'session', sid, 1)
   const cur = g.groups?.find((x) => x.sessionId === sid)
   const inSession = new Set((s.items ?? []).map((i) => i.relPath))
+  // 2026-12-02：本次产出（产出根外）也进全局「当前对话」组，比对时一并算上
+  for (const d of (s.delivered ?? [])) {
+    if (/^\.(png|jpe?g|webp|gif|bmp|avif|tiff?)$/i.test(String(d.extension ?? ''))) inSession.add(d.relPath)
+  }
   const inGroup = new Set((cur?.files ?? []).map((f) => f.relPath))
-  assert.equal(inGroup.size, inSession.size, '两种视图的张数必须一致')
+  assert.equal(inGroup.size, inSession.size, '两种视图的张数必须一致（含本次产出交付）')
   for (const rel of inSession) assert.ok(inGroup.has(rel), `全局当前对话组少了 ${rel}`)
   const summed = (g.groups ?? []).reduce((n, x) => n + x.fileCount, 0)
   // 2026-11-25：一张图可以同时属于多个「用过它」的对话（多归属），
@@ -171,5 +179,6 @@ test('E7 本机集成：全局「当前对话」组与当前对话视图逐张�
   for (const grp of (g.groups ?? [])) {
     for (const f of (grp.files ?? [])) covered.add(f.relPath)
   }
-  assert.equal(covered.size, g.total, '重新归属只搬文件，不能丢文件')
+  assert.equal(covered.size, g.total + Number(g.deliveredTotal ?? 0),
+    '重新归属只搬文件，不能丢文件（本次产出交付同样在组里）')
 })

@@ -12315,6 +12315,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const visibleItems = React.useMemo(
         () => items.filter((it) => categoryFilter[bucketOf(it)] !== false),
         [items, categoryFilter, bucketOf])
+      /**
+       * 2026-12-02：交付分区里当前分类开关下可见的条数。
+       * 顶部「N / M 条」必须把交付算进去 —— 只在产出根外产出的对话，
+       * items 恒为 0，以前顶部一直是「0 / 0 条」，跟下面 13 张交付图对不上。
+       */
+      const deliveredVisibleItems = React.useMemo(
+        () => deliveredItems.filter((it) => categoryFilter[bucketOf(it)] !== false),
+        [deliveredItems, categoryFilter, bucketOf])
       // 右键菜单的回调要在不重建依赖的前提下读到最新的列表，所以同步到 ref
       const itemsRef = React.useRef(items)
       itemsRef.current = items
@@ -12418,8 +12426,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             data === null
               ? (view.status === 'failed' ? t('errorTitle') : t('loading'))
               : (scope === 'global' && Array.isArray(data.groups) && data.groups.length > 0
-                ? format(t('subCountGroups'), { total: data.total, groups: data.groups.length })
-                : format(t('subCount'), { shown: visibleItems.length, total: data.total }))),
+                // 2026-12-02：交付项已补进「当前对话」组，总数也要加上，
+                // 否则组里看得见、顶部总数却少一截。
+                ? format(t('subCountGroups'), {
+                    total: data.total + Number(data.deliveredTotal ?? 0),
+                    groups: data.groups.length,
+                  })
+                : format(t('subCount'), {
+                    shown: visibleItems.length + deliveredVisibleItems.length,
+                    total: data.total + Number(data.deliveredTotal ?? 0),
+                  }))),
         ]),
         scopeSwitch,
         // 图片 / 文件 / 音视频 三画廊切换（v0.10.1）
@@ -12681,7 +12697,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         ])
       }
 
-      const legend = data !== null && items.length > 0
+      const legend = data !== null && (items.length > 0 || deliveredItems.length > 0 || referencedItems.length > 0)
         ? h('div', { className: 'dg-legend', key: 'legend', 'data-gallery-filterbar': true }, [
             // v0.14.2：只留原生标签四个开关；手动改过的标签 Host 已覆写，直接按新标签归类
             filterToggle('final', t('catFilterFinal'),
@@ -13579,9 +13595,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       // 2026-12-02：本次产出分区。按成稿 / 过程稿角标显示，与「引用资料」彻底分开。
       const deliveredSectionNode = deliveredItems.length > 0
         ? h('div', { className: 'dg-deliveredSection', key: 'deliveredSection' }, [
-            h('div', { className: 'dg-deliveredHead', key: 'head' }, [
+            // 2026-12-02：去掉文字「?」。老板看到的是一个孤零零的问号（旧版本没定义
+            // .dg-hintDot 样式，它就渲染成裸字符）。说明挂到整行 title 上，鼠标一停就能看。
+            h('div', { className: 'dg-deliveredHead', key: 'head', title: t('deliveredHint') }, [
               h('span', { key: 'title' }, t('deliveredSection') + ' · ' + deliveredItems.length),
-              h('span', { key: 'hint', title: t('deliveredHint'), className: 'dg-hintDot' }, '?'),
             ]),
             h('div', { className: 'dg-grid', key: 'grid' }, deliveredItems.map((item) => {
               // relPath 带 @@delivery@@ 前缀，raw / marks / media 路由都认它；
@@ -13617,9 +13634,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
 
       const referencedSectionNode = referencedItems.length > 0
         ? h('div', { className: 'dg-deliveredSection dg-referenceSection', key: 'referencedSection' }, [
-            h('div', { className: 'dg-deliveredHead', key: 'head' }, [
+            h('div', { className: 'dg-deliveredHead', key: 'head', title: t('referencedHint') }, [
               h('span', { key: 'title' }, t('referencedSection') + ' · ' + referencedItems.length),
-              h('span', { key: 'hint', title: t('referencedHint'), className: 'dg-hintDot' }, '?'),
             ]),
             h('div', { className: 'dg-grid', key: 'grid' }, referencedItems.map((item) => {
               const inner = kind === 'media'

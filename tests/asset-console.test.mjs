@@ -501,5 +501,7 @@ test('v0.16.5 分类筛选按 kind 分桶：图片 / 文件 / 音视频各记各
   assert.doesNotMatch(src, /localStorage[\s\S]{0,200}categoryFilter/, '筛选状态不该持久化')
 
   // 5) 三个使用点都读同一份派生值（避免某处还读旧 state）
-  assert.equal([...src.matchAll(/categoryFilter\[bucketOf/g)].length, 2, 'visibleItems / 组内过滤都应读派生值')
+  // 2026-12-02：交付分区新增 deliveredVisibleItems，同样是派生值而非旧 state
+  assert.equal([...src.matchAll(/categoryFilter\[bucketOf/g)].length, 3,
+    'items / 交付 / 组内过滤都应读派生值')
 })

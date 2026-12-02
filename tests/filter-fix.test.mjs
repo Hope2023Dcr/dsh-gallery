@@ -46,8 +46,10 @@ test('F2 重复的组内中间产物开关已移除', () => {
 })
 
 test('F3 计数、空态、可恢复', () => {
-  assert.match(src, /format\(t\('subCount'\), \{ shown: visibleItems\.length, total: data\.total \}\)/)
-  assert.match(src, /const legend = data !== null && items\.length > 0/)
+  // 2026-12-02：顶部总数把「本次产出」交付项算进去，只在根外产出的对话不再显示 0 / 0
+  assert.match(src, /format\(t\('subCount'\), \{\s*shown: visibleItems\.length \+ deliveredVisibleItems\.length,/)
+  assert.match(src, /total: data\.total \+ Number\(data\.deliveredTotal \?\? 0\),/)
+  assert.match(src, /const legend = data !== null && \(items\.length > 0 \|\| deliveredItems\.length > 0 \|\| referencedItems\.length > 0\)/)
   assert.match(src, /key: 'filterEmpty'.*t\('filterEmptyHint'\)/)
   assert.match(src, /filterEmptyHint: '当前筛选下没有可显示的文件/)
   assert.match(src, /filterEmptyHint: 'Nothing to show under the current filters/)

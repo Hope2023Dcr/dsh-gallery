@@ -74,9 +74,11 @@ test('前端：全局分组下顶部条数改成「共 N 条 · M 个对话」�
   assert.ok(client.includes("subCountGroups: '共 {total} 条 · {groups} 个对话'"))
   assert.ok(client.includes("subCountGroups: '{total} items · {groups} chats'"))
   assert.ok(client.includes("scope === 'global' && Array.isArray(data.groups) && data.groups.length > 0"))
-  assert.ok(client.includes("format(t('subCountGroups'), { total: data.total, groups: data.groups.length })"))
-  assert.ok(client.includes("format(t('subCount'), { shown: visibleItems.length, total: data.total })"),
-    '当前对话等非分组视图仍用原来的 x / y 条')
+  // 2026-12-02：交付项已补进全局「当前对话」组，总数必须一起加，否则组里看得见、顶部少一截
+  assert.ok(client.includes('total: data.total + Number(data.deliveredTotal ?? 0)'))
+  assert.ok(client.includes('groups: data.groups.length'))
+  assert.ok(client.includes('shown: visibleItems.length + deliveredVisibleItems.length'),
+    '当前对话等非分组视图把交付也计入 x / y 条')
 })
 
 test('前端：首次每组 60 张，点「再显示」向后台再取 60 张', () => {

@@ -72,15 +72,17 @@ test('Q4 本机集成：只查了三张图的新对话不该被塞进几百张�
   const s = await scan.scanGallery(config, 'image', 'session', sid, 1)
   const cur = g.groups?.find((x) => x.sessionId === sid)
   const exact = (scope.relPaths ?? []).filter((p) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(p)).length
+  // 2026-12-02：组里现在含「本次产出」交付（产出根外），判历史图涌入要先把交付扣掉
+  const deliveredN = Number(s.deliveredTotal ?? 0)
   // 放宽只允许带进会话期间的新文件，绝不能是几百张历史图。
   // 阈值别写死 5：老板会在同一个会话里连续出图（2026-11-16 上午就新增了 6 张，
   // 会话日志 10:55 仍在写），会话越活跃这条越容易假红。真正的回归是
   // 「几百张历史图涌进来」，留 20 的余量照样抓得到，另有下半句兜底。
-  assert.ok(cur.fileCount <= exact + 20,
-    `新对话组 ${cur.fileCount} 张，精确引用只有 ${exact} 张，历史图又被放宽进来了`)
-  assert.ok(cur.fileCount < Math.max(50, g.total * 0.5),
+  assert.ok(cur.fileCount - deliveredN <= exact + 20,
+    `新对话组 ${cur.fileCount} 张（含交付 ${deliveredN}），精确引用只有 ${exact} 张，历史图又被放宽进来了`)
+  assert.ok(cur.fileCount - deliveredN < Math.max(50, g.total * 0.5),
     `新对话组 ${cur.fileCount} 张，已接近全库 ${g.total} 张的一半 —— 这是真回归`)
-  assert.equal(cur.fileCount, s.total, '全局组与当前对话视图张数必须一致')
+  assert.equal(cur.fileCount, s.total + deliveredN, '全局组与当前对话视图张数必须一致（含本次产出交付）')
   const a = new Set((cur.files ?? []).map((f) => f.relPath))
   const b = new Set((s.items ?? []).map((f) => f.relPath))
   assert.equal(a.size, (cur.files ?? []).length, '组明细不许重复')
@@ -93,6 +95,7 @@ test('Q4 本机集成：只查了三张图的新对话不该被塞进几百张�
   for (const grp of (g.groups ?? [])) {
     for (const f of (grp.files ?? [])) covered.add(f.relPath)
   }
-  assert.equal(covered.size, g.total, '重新归属只搬文件，不能丢文件')
+  assert.equal(covered.size, g.total + Number(g.deliveredTotal ?? 0),
+    '重新归属只搬文件，不能丢文件（交付同样在组里）')
   assert.equal(g.scopeInfo.globalCurrentStartMs, scope.sessionStartMs)
 })
