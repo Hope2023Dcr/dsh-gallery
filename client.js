@@ -914,6 +914,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
       referencedSection: '引用资料',
       referencedBadge: '引用',
       referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与本次产出分开',
+      drawingPreviewLoading: '正在生成图纸预览…',
+      drawingPreviewFailed: '这张图纸暂时无法预览',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
       inheritedDeleteWarn: '此文件继承自主线，删除将从源对话资产同步删除',
@@ -1453,6 +1455,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
       deliveredHint: 'New or delivered files from this chat, even outside the configured output folders',
       referencedBadge: 'Reference',
       referencedHint: 'Files the agent only viewed in this chat, with no write evidence',
+      drawingPreviewLoading: 'Generating drawing preview…',
+      drawingPreviewFailed: 'Preview is not available for this drawing',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
       inheritedDeleteWarn: 'Inherited from the parent chat — deleting it will also remove it from the source chat’s assets',
@@ -3336,6 +3340,41 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-viewerBody { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 10px 42px 10px 10px; }
 .dg-viewerBody img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 .dg-viewerLayer { position: absolute; inset: 0; z-index: 30; background: var(--dsw-specific-sidebar-fill, #111); display: flex; flex-direction: column; }
+
+/* ===== 图纸预览（DXF / DWG）：SVG 浮层 =====
+   点击文件卡里的图纸时打开；背景沿用侧栏填充色，图本身由 ezdxf 渲染成 SVG。 */
+.dg-drawingLayer {
+  position: absolute; inset: 0; z-index: 36;
+  background: rgba(6, 8, 12, .66);
+  display: flex; align-items: center; justify-content: center;
+  padding: 18px;
+}
+.dg-drawingPanel {
+  display: flex; flex-direction: column;
+  width: 100%; height: 100%;
+  background: var(--dsw-specific-sidebar-fill, #111);
+  border: 1px solid var(--dsw-alias-border-l2, #2a2f38);
+  border-radius: 10px; overflow: hidden;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, .45);
+}
+.dg-drawingHead {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, #2a2f38);
+}
+.dg-drawingTitle {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px;
+}
+.dg-drawingState { flex: 0 0 auto; font-size: 12px; opacity: .72; }
+.dg-drawingBody {
+  flex: 1 1 auto; min-height: 0;
+  display: flex; align-items: center; justify-content: center;
+  overflow: auto; background: #101319;
+}
+.dg-drawingImg { max-width: 100%; max-height: 100%; display: block; }
+.dg-drawingHint { padding: 18px; font-size: 13px; line-height: 1.7; opacity: .82; }
 
 /* ===== v0.17.0 轻提示：写进输入框的结果反馈 =====
    不打断操作，2.6 秒自动消失；贴在面板底部居中，不遮挡卡片。 */
@@ -11256,6 +11295,46 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 引用后面声明的 const 会直接 TDZ 白屏（v0.16.0 踩过）。
        */
       const [pasteNotice, setPasteNotice] = React.useState(null)
+
+      /**
+       * 图纸预览（DXF / DWG）。
+       * 文件卡的点击原本交给右侧栏按文本打开；图纸是二进制或矢量数据，
+       * 走文本预览只会看到乱码，所以这两类改由本面板内的 SVG 浮层显示。
+       * status: loading | ready | error
+       */
+      const [drawingPreview, setDrawingPreview] = React.useState(null)
+      const drawingUrlRef = React.useRef('')
+      const closeDrawingPreview = React.useCallback(() => {
+        if (drawingUrlRef.current !== '') {
+          URL.revokeObjectURL(drawingUrlRef.current)
+          drawingUrlRef.current = ''
+        }
+        setDrawingPreview(null)
+      }, [])
+      /** 返回 true 表示已接管（图纸类），false 表示调用方继续走原逻辑。 */
+      const openDrawingPreview = React.useCallback((abs, item) => {
+        const ext = String(item?.extension ?? '').toLowerCase()
+        if (ext !== '.dxf' && ext !== '.dwg') return false
+        const title = String(item?.name ?? '')
+        setDrawingPreview({ title, status: 'loading', url: '', message: '' })
+        void (async () => {
+          try {
+            const r = await callHost('preview', { path: item.relPath })
+            if (r?.ok !== true) {
+              setDrawingPreview({ title, status: 'error', url: '', message: t('drawingPreviewFailed') })
+              return
+            }
+            const blob = new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' })
+            const url = URL.createObjectURL(blob)
+            if (drawingUrlRef.current !== '') URL.revokeObjectURL(drawingUrlRef.current)
+            drawingUrlRef.current = url
+            setDrawingPreview({ title, status: 'ready', url, message: '' })
+          } catch (error) {
+            setDrawingPreview({ title, status: 'error', url: '', message: t('drawingPreviewFailed') })
+          }
+        })()
+        return true
+      }, [t])
       const showPasteNotice = React.useCallback((kindOf, text, actions) => {
         setPasteNotice({
           kind: kindOf,
@@ -13096,6 +13175,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 // v0.17.0：双击写进输入框
                 onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
                 onPreview: (abs) => {
+                  if (openDrawingPreview(abs, item)) return
                   const address = sessionFileAddressOf(sessionId, abs)
                   try {
                     ctxRef.current.sidebarRight.openResource(address, { kind: 'text' })
@@ -13472,6 +13552,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               // v0.17.0：双击写进输入框（当前对话的文件卡）
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
               onPreview: (abs) => {
+                if (openDrawingPreview(abs, item)) return
                 const address = sessionFileAddressOf(sessionId, abs)
                 try {
                   ctxRef.current.sidebarRight.openResource(address, { kind: 'text' })
@@ -13693,6 +13774,43 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       // 查看器作为覆盖层叠在网格上：网格保持挂载，滚动位置不丢
       // 用 viewer.list（打开时记录的快照），不用全局 items：
       // 分组视图下卡片来自组内文件，与当前页的扁平 items 不是同一个集合。
+      const drawingLayer = drawingPreview === null
+        ? null
+        : h('div', {
+            className: 'dg-drawingLayer',
+            key: 'drawingLayer',
+            'data-gallery-drawing': drawingPreview.status,
+            onClick: (event) => { if (event.target === event.currentTarget) closeDrawingPreview() },
+          }, [
+            h('div', { className: 'dg-drawingPanel', key: 'panel' }, [
+              h('div', { className: 'dg-drawingHead', key: 'head' }, [
+                h('span', { className: 'dg-drawingTitle', key: 'title' }, drawingPreview.title),
+                drawingPreview.status === 'loading'
+                  ? h('span', { className: 'dg-drawingState', key: 'state' }, t('drawingPreviewLoading'))
+                  : null,
+                h('button', {
+                  type: 'button',
+                  className: 'dg-btn',
+                  key: 'close',
+                  title: t('close'),
+                  onClick: closeDrawingPreview,
+                }, '✕'),
+              ]),
+              h('div', { className: 'dg-drawingBody', key: 'body' },
+                drawingPreview.status === 'ready'
+                  ? h('img', {
+                      className: 'dg-drawingImg',
+                      key: 'img',
+                      src: drawingPreview.url,
+                      alt: drawingPreview.title,
+                    })
+                  : h('div', { className: 'dg-drawingHint', key: 'hint' },
+                      drawingPreview.status === 'loading'
+                        ? t('drawingPreviewLoading')
+                        : drawingPreview.message)),
+            ]),
+          ])
+
       const viewerLayer = viewer !== null && Array.isArray(viewer.list) && viewer.list.length > 0
         ? h('div', {
             className: 'dg-viewerLayer',
@@ -14146,6 +14264,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         legend,
         body,
         pager,
+        drawingLayer,
         viewerLayer,
         mediaLayer,
         settingsLayer,

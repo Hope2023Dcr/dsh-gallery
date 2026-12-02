@@ -22,6 +22,7 @@ import {
   validateRootCandidate, readSettingsPayload,
 } from './settings.js'
 import { scanGallery, resolveSessionScope, parentDirOf } from './scan.js'
+import { renderPreview } from './preview.js'
 import { locateSessionDir, readSessionLogText } from './session.js'
 import { extractSessionTitleFast } from './session-index.js'
 import { DEFAULT_SESSIONS_DIR, DSH_HOME } from './constants.js'
@@ -1552,6 +1553,33 @@ export function registerOpsRoute(ctx, config) {
           }
 
 
+
+          // 图纸预览：DXF / DWG → SVG。
+          // 只允许资产台登记过的路径：root 内走 resolveReadable，产出根外走交付白名单。
+          if (op === 'preview') {
+            const previewPath = String(body?.path ?? '')
+            let previewAbs = ''
+            if (previewPath.startsWith('@@delivery@@')) {
+              const foundDelivery = await resolveDeliveryAbsolute(
+                decodeURIComponent(previewPath.slice('@@delivery@@'.length)), resolved.maxMediaBytes)
+              if (foundDelivery !== null) previewAbs = foundDelivery.absolute
+            } else {
+              const foundInRoot = await resolveReadable(resolved.roots, previewPath, resolved, resolved.maxMediaBytes)
+              if (foundInRoot !== null) previewAbs = foundInRoot.absolute
+            }
+            if (previewAbs === '') {
+              return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
+            }
+            const preview = await renderPreview(previewAbs, resolved)
+            if (preview.ok !== true) {
+              // 200 + ok:false：前端据此显示「无法预览」并给复制 / 定位入口，不弹错误
+              return json({
+                ok: false,
+                error: { code: String(preview.reason ?? 'preview-failed'), message: '这张图纸暂时无法预览' },
+              })
+            }
+            return json({ ok: true, svg: preview.svg, cached: preview.cached === true, ms: preview.ms ?? 0 })
+          }
 
           // 在文件管理器中定位该文件（仅 Windows）
 

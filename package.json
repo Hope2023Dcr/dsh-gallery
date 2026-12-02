@@ -23,6 +23,7 @@
     "client.js",
     "session-index.js",
     "host/*.js",
+    "host/*.py",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
