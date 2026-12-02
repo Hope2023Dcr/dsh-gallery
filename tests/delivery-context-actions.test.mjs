@@ -44,3 +44,10 @@ test('D4 交付卡片危险操作继续屏蔽', () => {
     assert.ok(block.includes(key + ': undefined'), '应继续屏蔽 ' + key)
   }
 })
+
+test('D5 本次产出可删除但不可改标签，删除走交付白名单', () => {
+  assert.ok(CLIENT.includes("outsideRoot: String(item?.relPath ?? '').startsWith('@@delivery@@')"))
+  assert.ok(CLIENT.includes('ctxMenu.outsideRoot === true && ctxMenu.isDelivery !== true'))
+  assert.ok(HTTP.includes('const deliveryAbs = deliveryRelToAbs(p)'))
+  assert.ok(HTTP.includes('root: isDelivery ? path.dirname(found.absolute)'))
+})

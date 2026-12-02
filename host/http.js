@@ -2524,15 +2524,22 @@ export function registerOpsRoute(ctx, config) {
             for (const p of reqPaths) {
               const relKey = p.replace(/\\/g, '/')
               try {
-                const found = await resolveReadable(resolved.roots, p, resolved)
+                // 2026-12-02：本次产出可能在产出根外，仍按本次交付白名单解析；
+                // 回收区 relPath 用「文件名」、root 用父目录，撤销才能拼回原位。
+                const deliveryAbs = deliveryRelToAbs(p)
+                const found = deliveryAbs !== ''
+                  ? await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)
+                  : await resolveReadable(resolved.roots, p, resolved)
                 if (found === null) {
                   notFound.push(relKey)
                   continue
                 }
+                const isDelivery = deliveryAbs !== ''
                 targets.push({
-                  relPath: relKey,
+                  relPath: isDelivery ? path.basename(found.absolute) : relKey,
                   absPath: found.absolute,
-                  root: rootOfAbs(resolved.roots, found.absolute),
+                  root: isDelivery ? path.dirname(found.absolute) : rootOfAbs(resolved.roots, found.absolute),
+                  stateRelPath: relKey,
                 })
               } catch (error) {
                 failed.push({ path: relKey, reason: String(error?.message ?? error) })
@@ -2541,7 +2548,10 @@ export function registerOpsRoute(ctx, config) {
 
             // 删除前先拍登记快照：撤销时要把 marks / labels / frames 一起补回来。
             // 键大小写按「归一后」比，Windows 上同一文件两种写法都算命中。
-            const touched = new Set(targets.map((t) => t.relPath.toLowerCase()))
+            const touched = new Set(targets.flatMap((t) => [
+              String(t.relPath ?? '').toLowerCase(),
+              String(t.stateRelPath ?? t.relPath ?? '').toLowerCase(),
+            ]))
             const pickByRel = (obj) => {
               const out = {}
               for (const [k, v] of Object.entries(obj ?? {})) {

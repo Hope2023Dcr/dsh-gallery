@@ -11136,6 +11136,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 移动 / 改标签会打到原文件，
           // 只留查看 / 引用 / 标记。判据用 relPath 前缀，与宿主路由一致。
           isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@') && item?.origin !== 'produced',
+          // 产出根外：本次产出可删除/隐藏/定位/复制，但改标签仍会写到外部文件，继续屏蔽。
+          outsideRoot: String(item?.relPath ?? '').startsWith('@@delivery@@'),
           x: event.clientX,
           y: event.clientY,
         })
@@ -14041,6 +14043,12 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 ? {
                     onHide: undefined,
                     onDelete: undefined,
+                    onEditLabel: undefined,
+                    onResetLabel: undefined,
+                  }
+                : {}),
+              ...(ctxMenu.outsideRoot === true && ctxMenu.isDelivery !== true
+                ? {
                     onEditLabel: undefined,
                     onResetLabel: undefined,
                   }
