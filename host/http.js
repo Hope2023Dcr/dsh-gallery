@@ -39,6 +39,52 @@ import { buildLinkedMaskIndex, framesFilePath, readFrames } from './frames.js'
 const LIST_CACHE_MS = 4000
 const listCache = new Map()
 const listInflight = new Map()
+
+/**
+ * v1.6.9：present 到产出根之外的交付（老板把 I 盘工作目录里的图 present 出来）
+ * 不落在任何扫描根里，changeTracker 的 fs.watch 完全看不到 —— 前端每秒问一次
+ * 「变了没」，答案永远是 unchanged，面板就卡在打开那一刻的空结果上。
+ *
+ * 修法：changes 轮询带上当前 sessionId，宿主按会话日志里 deliverables/presented
+ * 的记录条数算指纹。条数一变就 bump 一个带 sessionId 的变动，让前端 scope=session
+ * 走 refresh() 整表重取。日志读取走 readSessionLogText 自己的 mtime+size 缓存，
+ * 且这里只数记录条数、不做路径 stat / 解压以外的活，开销与一次 list 相当。
+ *
+ * 另一半：list 缓存键也带上这个指纹，避免 present 后 4 秒内命中旧空快照。
+ */
+/**
+ * 两个 Map 各管各的：deliverySignalCache 按 logPath 存「日志没变就不重解压」的计数快照；
+ * deliveryBaselineBySid 按 sessionId 存「上次轮询看到的条数」做 bump 基线。
+ * 混用一个 Map 会因 key 形态不同（路径 vs 会话号）读不到基线，且基线会被 LRU 顺手淘汰。
+ */
+const deliverySignalCache = new Map() // logPath -> { key: mtime|size, count }
+const deliveryBaselineBySid = new Map() // sessionId -> 上次轮询看到的 present 条数
+async function presentedCountOf(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return -1
+  let dir
+  try { dir = await locateSessionDir(DEFAULT_SESSIONS_DIR, sessionId) } catch { return -1 }
+  if (!dir) return -1
+  const logPath = path.join(dir, 'session.v4.jsonl.zstd')
+  // 先 stat：日志没长就直接用上次计数，不需要每次轮询都 split 几 MB 文本。
+  let key = ''
+  try {
+    const st = await fsp.stat(logPath)
+    key = `${st.mtimeMs}|${st.size}`
+  } catch { return -1 }
+  const cached = deliverySignalCache.get(logPath)
+  if (cached !== undefined && cached.key === key) return cached.count
+  const text = await readSessionLogText(logPath)
+  if (!text) return -1
+  let count = 0
+  for (const line of text.split('\n')) {
+    if (line.includes('deliverables/presented')) count += 1
+  }
+  deliverySignalCache.set(logPath, { key, count })
+  if (deliverySignalCache.size > 16) {
+    deliverySignalCache.delete(deliverySignalCache.keys().next().value)
+  }
+  return count
+}
 // 2026-11-15：全局分组的全量明细留在服务端，响应只带每组前 60 张。
 // 前端点「再显示 60 张」时用 groupMore 分批取，避免一次传 2 MB 拖慢加载。
 const GROUP_PAGE = 60
@@ -751,6 +797,8 @@ export function registerOpsRoute(ctx, config) {
                 kind, scope, sessionId, body?.page ?? 1,
                 resolved.roots, resolved.windowHours, resolved.maxDepth,
                 resolved.maxItems, settingsStamp, derived,
+                // v1.6.9：present 交付不触发 fs.watch，用日志里的交付条数做缓存指纹
+                scope === 'session' ? await presentedCountOf(sessionId) : 0,
                 filterLabel, filterCategory, filterAction, filterExt,
                 filterQuery, filterLimit,
               ])
@@ -3183,6 +3231,17 @@ export function registerOpsRoute(ctx, config) {
 
             const since = Number(body?.since) || 0
 
+            // v1.6.9：产出根外的 present 交付不会触发 fs.watch，用会话日志里的
+            // 交付条数补一个变动信号；条数增加就 bump 到该会话，前端会整表重取。
+            const changeSid = typeof body?.sessionId === 'string' ? body.sessionId : ''
+            if (changeSid !== '') {
+              const count = await presentedCountOf(changeSid)
+              const prev = deliveryBaselineBySid.get(changeSid)
+              if (count >= 0) {
+                if (prev !== undefined && count > prev) changeTracker.bump('@@delivery@@present', 'added')
+                deliveryBaselineBySid.set(changeSid, count)
+              }
+            }
 
             const r = changeTracker.take(since)
 

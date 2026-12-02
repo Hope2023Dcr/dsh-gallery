@@ -11845,7 +11845,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           if (!alive || changesBusyRef.current) return
           changesBusyRef.current = true
           try {
-            const r = await callHost('changes', { since: changesVersionRef.current })
+            // v1.6.9：带上当前会话，宿主才能把「产出根外的 present 交付」算进变动信号
+            const r = await callHost('changes', { since: changesVersionRef.current, sessionId })
             if (!alive || r?.ok !== true) return
             const v = Number(r.version) || 0
             if (v <= changesVersionRef.current) return
@@ -11973,7 +11974,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           changesKickRef.current = null
           clearInterval(timer)
         }
-      }, [callHost, kind, scope, viewer, refresh])
+      }, [callHost, kind, scope, viewer, refresh, sessionId])
 
       /** 写操作成功后调用：立刻检查一次变动，不用等 1 秒轮询 */
       const kickChanges = React.useCallback(() => {
