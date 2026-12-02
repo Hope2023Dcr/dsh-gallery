@@ -21,7 +21,12 @@ function fixture() {
   const generated = path.join(base, 'generated.png')
   const delivered = path.join(base, 'delivered.png')
   const reference = path.join(base, 'case-ref.png')
-  for (const p of [generated, delivered, reference]) fs.writeFileSync(p, Buffer.alloc(2048, 7))
+  // 脚本按输入名拼出来的文件：日志里只有 read_image 一条证据，没有任何字面写出路径。
+  const nameDerived = path.join(base, 'shop-test_标准中餐_通道900.png')
+  for (const p of [generated, delivered, reference, nameDerived]) fs.writeFileSync(p, Buffer.alloc(2048, 7))
+  // 真引用是「会话开始前就存在」的老文件，mtime 必须落在会话起点之前。
+  const old = new Date(start - 3_600_000)
+  fs.utimesSync(reference, old, old)
 
   const rows = [
     { type: 'session', cwd: base, createdAt: start },
@@ -38,11 +43,18 @@ function fixture() {
       data: { name: 'read_image', arguments: JSON.stringify({ file_path: reference }) },
     },
     {
+      type: 'tool/call', time: start + 3500,
+      data: { name: 'read_image', arguments: JSON.stringify({ file_path: nameDerived }) },
+    },
+    {
       type: 'tool/call', time: start + 4000,
       data: { name: 'present', arguments: JSON.stringify({ files: [{ path: delivered }] }) },
     },
   ]
-  return { base, roots, start, generated, delivered, reference, logText: rows.map((r) => JSON.stringify(r)).join('\n') }
+  return {
+    base, roots, start, generated, delivered, reference, nameDerived,
+    logText: rows.map((r) => JSON.stringify(r)).join('\n'),
+  }
 }
 
 test('脚本写出 + 自检图算产出，不算引用', async () => {
@@ -61,4 +73,18 @@ test('只读过的外部图算引用，present 过的算产出', async () => {
   assert.ok(d !== undefined, 'present 过的文件要进本次产出')
   assert.equal(d.category, 'final')
   assert.equal(d.origin, 'produced')
+})
+
+test('会话期间新出现、只被读过的图算本次产出，不算引用', async () => {
+  const fx = fixture()
+  const { produced, references } = await collectSessionOutsideAssets(fx.logText, [fx.roots], fx.start, [])
+  const p = produced.find((x) => x.name === 'shop-test_标准中餐_通道900.png')
+  assert.ok(p !== undefined, '脚本按输入名拼出来的文件是本次新产出，必须进产出区')
+  assert.equal(p.origin, 'produced')
+  assert.ok(
+    !references.some((x) => x.name === 'shop-test_标准中餐_通道900.png'),
+    '同一文件不能既算产出自又算引用')
+  assert.ok(
+    references.some((x) => x.name === 'case-ref.png'),
+    '会话开始前就存在的老参考图仍必须留在引用区')
 })

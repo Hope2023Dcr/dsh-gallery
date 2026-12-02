@@ -443,7 +443,13 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
         if (!st.isFile() || st.mtimeMs < sessionStartMs) continue
         if (info.fromCommand === true && Math.abs(st.mtimeMs - info.at) > RESULT_MEDIA_WINDOW_MS) continue
         const key = abs.toLowerCase()
-        if (produced.has(key) || references.has(key)) continue
+        if (produced.has(key)) continue
+        // 会话期间在本会话用过的目录里新出现的文件，物理上就是这次新产出的。
+        // 只认「日志里有没有字面写出路径」会漏掉脚本按输入名拼出来的文件名：
+        // 输入 {"name":"叙续面店-测试"} → 叙续面店-测试_标准中餐_通道900.png，
+        // 日志里只剩 read_image 一条证据，会被先塞进 references 再被这里去重挡掉。
+        // 时间窗已保证只有会话开始后出现的文件才走到这里，旧参考图仍归引用。
+        references.delete(key)
         add(produced, abs, { category: 'intermediate', origin: 'produced' })
       }
     }
