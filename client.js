@@ -1142,7 +1142,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideSelected: '隐藏所选',
       batchHideHint: '把选中的全部文件从列表隐藏（不动文件，可在设置里恢复）',
       ctxUnhide: '取消隐藏',
-      ctxReveal: '打开所在文件夹',
+      ctxReveal: '打开文件所在位置',
       ctxCopy: '写进输入框',
       ctxDelete: '删除文件',
       ctxDeleteSelected: '删除选中的 {n} 个文件',
@@ -1677,7 +1677,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideSelected: 'Hide selected',
       batchHideHint: 'Hide every selected file from the list (files untouched; restore in settings)',
       ctxUnhide: 'Unhide',
-      ctxReveal: 'Open containing folder',
+      ctxReveal: 'Open file location',
       ctxCopy: 'Write into chat input',
       ctxDelete: 'Delete file',
       ctxDeleteSelected: 'Delete {n} selected files',
@@ -13986,14 +13986,13 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     },
                   }
                 : {}),
-              // v1.6.8：交付项在产出根之外 —— 删除 / 隐藏 / 定位 / 复制文件本体 /
-              // 改标签都会打到技能目录里的原文件，一律屏蔽；只留查看原图 / 写进输入框 / 粘贴。
+              // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 改标签会打到原文件，一律屏蔽。
+              // 复制文件本体（写系统剪贴板）与打开所在位置（资源管理器定位）是只读操作，
+              // 继续开放；两者仍由 Host 按本次交付白名单解析，前端不拼路径。
               // 标记（批注 / 区域标记）在查看器里做，走 marks 按 relPath 落盘，不碰原文件。
               ...(ctxMenu.isDelivery === true
                 ? {
                     onHide: undefined,
-                    onReveal: undefined,
-                    onCopyFile: undefined,
                     onDelete: undefined,
                     onEditLabel: undefined,
                     onResetLabel: undefined,

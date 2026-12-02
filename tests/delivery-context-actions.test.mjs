@@ -1,0 +1,46 @@
+/**
+ * 2026-12-02：交付卡片右键新增「复制文件 / 打开文件所在位置」契约。
+ *
+ * 这两项是只读操作：复制写系统剪贴板、定位开资源管理器，都不改原文件。
+ * 仍必须由 Host 按本次交付白名单解析，且删除/隐藏/改标签继续屏蔽。
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+
+const CLIENT = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const HTTP = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
+
+test('D1 交付卡片右键保留复制文件与打开所在位置', () => {
+  assert.ok(CLIENT.includes("entry('reveal', t('ctxReveal'), '📂', () => actions.onReveal())"))
+  assert.ok(CLIENT.includes("entry('copyFile', actions.copyFileLabel ?? t('ctxCopyFile'), '📄', () => actions.onCopyFile())"))
+  assert.ok(CLIENT.includes("onReveal: () => { void doReveal(ctxMenu.item) }"))
+  assert.ok(CLIENT.includes("onCopyFile: () => {"))
+  assert.ok(CLIENT.includes("doCopyAssets(selected.size > 1 && selected.has(curRel) ? [...selected] : [curRel])"))
+  assert.ok(CLIENT.includes("ctxReveal: '打开文件所在位置'"))
+})
+
+test('D2 Host reveal 识别交付白名单路径', () => {
+  assert.ok(HTTP.includes("const DELIVERY_REL_PREFIX = '@@delivery@@'"))
+  assert.ok(HTTP.includes("const deliveryAbs = deliveryRelToAbs(rawPath)"))
+  assert.ok(HTTP.includes("await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)"))
+})
+
+test('D3 Host copyAssets 识别交付白名单路径', () => {
+  const start = HTTP.indexOf("if (op === 'copyAssets') {")
+  assert.ok(start > 0)
+  const block = HTTP.slice(start, start + 1800)
+  assert.ok(block.includes("const deliveryAbs = deliveryRelToAbs(rel)"))
+  assert.ok(block.includes("await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)"))
+  assert.ok(block.includes('found.abs ?? found.absolute'))
+  assert.ok(!block.includes('扫描根目录内'))
+})
+
+test('D4 交付卡片危险操作继续屏蔽', () => {
+  const start = CLIENT.indexOf('...(ctxMenu.isDelivery === true')
+  assert.ok(start > 0)
+  const block = CLIENT.slice(start, start + 800)
+  for (const key of ['onHide', 'onDelete', 'onEditLabel', 'onResetLabel']) {
+    assert.ok(block.includes(key + ': undefined'), '应继续屏蔽 ' + key)
+  }
+})

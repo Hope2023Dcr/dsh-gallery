@@ -265,6 +265,14 @@ function slimGroups(value, pageSize) {
 }
 import { resolveReadable, resolveDeliveryAbsolute, serveMedia, contentTypeFor } from './media.js'
 
+const DELIVERY_REL_PREFIX = '@@delivery@@'
+
+/** 交付项 relPath -> 绝对路径；非交付项返回空串。 */
+function deliveryRelToAbs(rel) {
+  if (typeof rel !== 'string' || rel.startsWith(DELIVERY_REL_PREFIX) !== true) return ''
+  try { return decodeURIComponent(rel.slice(DELIVERY_REL_PREFIX.length)) } catch { return '' }
+}
+
 /**
  * 资产变动追踪器（增量刷新）。由 index.js 注入；未注入时为 null，
  * 所有相关逻辑都会安全跳过，不影响原有行为。
@@ -2244,7 +2252,11 @@ export function registerOpsRoute(ctx, config) {
 
             // 定位文件不该受大小限制 —— 只校验存在 + 是否文件 + 路径越界。
             // 传 Infinity 让 resolveReadable 的 size 检查失效（它只跳过 size > cap 的项）。
-            const found = await resolveReadable(resolved.roots, body?.path, resolved, Number.MAX_SAFE_INTEGER)
+            const rawPath = String(body?.path ?? '')
+            const deliveryAbs = deliveryRelToAbs(rawPath)
+            const found = deliveryAbs !== ''
+              ? await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)
+              : await resolveReadable(resolved.roots, rawPath, resolved, Number.MAX_SAFE_INTEGER)
             if (found === null) {
               return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
             }
@@ -3035,7 +3047,8 @@ export function registerOpsRoute(ctx, config) {
           }
 
           // ---- v0.16.0 复制资产到系统剪贴板（单文件右键 / 批量选择共用） ----
-          // 只接收 roots 内的相对路径，由 Host 解析绝对路径，前端不拼路径、防穿越。
+          // 普通资产：只收 roots 内相对路径；对话交付：只收本次扫描登记过的绝对路径。
+          // 两者都由 Host 解析，前端不拼路径、防穿越。
           if (op === 'copyAssets') {
             const opts = resolveOptions(config)
             const rels = Array.isArray(body?.paths) ? body.paths : []
@@ -3044,12 +3057,15 @@ export function registerOpsRoute(ctx, config) {
             for (const rp of rels.slice(0, 200)) {
               const rel = String(rp ?? '').replace(/\\/g, '/')
               if (rel === '') continue
-              const found = await resolveSourceUnderRoots(opts, rel)
+              const deliveryAbs = deliveryRelToAbs(rel)
+              const found = deliveryAbs !== ''
+                ? await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)
+                : await resolveSourceUnderRoots(opts, rel)
               if (found === null) missed.push(rel)
-              else absList.push(found.abs)
+              else absList.push(found.abs ?? found.absolute)
             }
             if (absList.length === 0) {
-              return json({ ok: false, error: { code: 'copy-no-source', message: '选中的文件都不在扫描根目录内' } }, 400)
+              return json({ ok: false, error: { code: 'copy-no-source', message: '选中的文件都不在可访问范围内' } }, 400)
             }
             const result = await writeClipboardFilePaths(absList)
             return json({ ok: true, count: result.count, mode: result.mode, missed })

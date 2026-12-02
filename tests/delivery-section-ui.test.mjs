@@ -46,15 +46,18 @@ test('U4 交付卡片可查看/引用/标记，但不挂删除/移动/改标签�
   assert.equal(section.includes('data-gallery-label-edit'), false)
 })
 
-test('U7 交付项右键菜单屏蔽删除/隐藏/定位/复制文件/改标签', () => {
+test('U7 交付项右键菜单放开复制文件/打开所在位置，继续屏蔽删除/隐藏/改标签', () => {
   assert.ok(CLIENT.includes("isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@')"))
   const start = CLIENT.indexOf('...(ctxMenu.isDelivery === true')
   assert.ok(start > 0)
   const block = CLIENT.slice(start, start + 800)
-  for (const key of ['onHide', 'onReveal', 'onCopyFile', 'onDelete', 'onEditLabel', 'onResetLabel']) {
+  for (const key of ['onHide', 'onDelete', 'onEditLabel', 'onResetLabel']) {
     assert.ok(block.includes(key + ': undefined'), '应屏蔽 ' + key)
   }
-  // 保留：查看原图、写进输入框、粘贴
+  for (const key of ['onReveal', 'onCopyFile']) {
+    assert.ok(!block.includes(key + ': undefined'), '不应屏蔽 ' + key)
+  }
+  // 保留：查看原图、写进输入框、粘贴、复制文件、打开所在位置
   assert.ok(CLIENT.includes('onOpenOriginal: isImageItem(ctxMenu.item)'))
   assert.ok(CLIENT.includes('onCopy: () => { writeAssetToComposer(ctxMenu.item, ctxMenu.absPath) }'))
 })
