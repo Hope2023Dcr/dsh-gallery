@@ -122,7 +122,7 @@ test('前端空状态面板必须接粘贴入口（否则后台兜底永远走�
   // 的面板是裸 div，没设 hoveringRef，document 级 Ctrl+V 门控直接忽略；也没接
   // onPaste / onContextMenu。这里钉死空状态面板必须和「有图」分支一样接三样。
   const client = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-  const s = client.indexOf('} else if (items.length === 0 && deliveredItems.length === 0) {')
+  const s = client.indexOf('} else if (items.length === 0 && deliveredItems.length === 0 && referencedItems.length === 0) {')
   assert.ok(s >= 0, '找不到空状态分支')
   const e = client.indexOf('// 全局模式 + 有分组数据', s)
   assert.ok(e > s, '找不到空状态分支结束位置')

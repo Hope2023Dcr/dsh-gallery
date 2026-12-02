@@ -7,7 +7,7 @@
 import { promises as fsp, readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import { ASSET_CATEGORY, classifyAsset } from './classify.js'
-import { BASH_TOOLS, DEFAULT_SESSIONS_DIR, DSH_HOME, OUTPUT_TOOLS, VIDEO_EXTS, VIEW_IMAGE_EXTS, VIEW_TOOLS } from './constants.js'
+import { AUDIO_EXTS, BASH_TOOLS, DEFAULT_SESSIONS_DIR, DSH_HOME, OUTPUT_TOOLS, VIDEO_EXTS, VIEW_IMAGE_EXTS, VIEW_TOOLS } from './constants.js'
 import { isInside, measureImage, readHead } from './fsutil.js'
 import { buildGroups, buildRootSessionResolver } from './groups.js'
 import { collectAbsolutePaths, findSubSessionLogs, locateSessionDir, readSessionLogText } from './session.js'
@@ -271,6 +271,190 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
 }
 
 const DELIVERY_MEDIA_EXTS = new Set([...VIEW_IMAGE_EXTS, ...VIDEO_EXTS, '.m4a', '.wav', '.mp3', '.aac', '.flac', '.ogg', '.wma'])
+
+/**
+ * 2026-12-02：把「本次产出」和「Agent 读过的引用」彻底分开。
+ *
+ * 分类口径（不再只看 present、也不再只看固定扫描根）：
+ *   ① write/edit/present/命令生成  → 本次产出（origin=produced）
+ *   ② 只被 read_image 读过、没有写出证据 → 引用资料（origin=reference）
+ *   ③ 会话实际用过的工作目录里、会话开始后新增且不属于②的文件 → 本次产出
+ *
+ * 只在产出根之外生效；根内文件仍走原来的扫描链，避免重复。
+ */
+const SESSION_OUTSIDE_SKIP_DIRS = new Set([
+  'node_modules', '.git', '.dsh', '__pycache__', '$RECYCLE.BIN',
+  'System Volume Information', 'venv', '.venv', 'AppData',
+])
+const SESSION_OUTSIDE_MAX = 400
+
+function describeOutsideAsset(abs, meta = {}) {
+  if (typeof abs !== 'string' || abs === '') return null
+  let st
+  try { st = statSync(abs) } catch { return null }
+  if (!st.isFile() || st.size <= 0) return null
+  const presentedAt = Number(meta.presentedAt) || 0
+  if (meta.allowOld !== true && presentedAt === 0 && Number(meta.sessionStartMs) > 0 && st.mtimeMs < meta.sessionStartMs) return null
+  const ext = path.extname(abs).toLowerCase()
+  if (ext === '') return null
+  const isVideo = VIDEO_EXTS.includes(ext)
+  const isAudio = AUDIO_EXTS.includes(ext)
+  const isImage = VIEW_IMAGE_EXTS.has(ext)
+  const mediaType = isVideo ? 'video' : isAudio ? 'audio' : isImage ? 'image' : 'file'
+  let width = null
+  let height = null
+  if (isImage) {
+    let fd = null
+    try {
+      fd = openSync(abs, 'r')
+      const head = Buffer.alloc(Math.min(65536, st.size))
+      readSync(fd, head, 0, head.length, 0)
+      const measured = measureImage(head, ext)
+      width = measured?.width ?? null
+      height = measured?.height ?? null
+    } catch { /* 读不到尺寸就留 null */ }
+    finally { if (fd !== null) { try { closeSync(fd) } catch {} } }
+  }
+  return {
+    absPath: abs,
+    relPath: '@@delivery@@' + encodeURIComponent(abs),
+    name: path.basename(abs),
+    extension: ext,
+    mediaType,
+    size: st.size,
+    mtime: st.mtimeMs,
+    width,
+    height,
+    presentedAt,
+    description: typeof meta.description === 'string' ? meta.description : '',
+    deliveryAbs: abs,
+    category: typeof meta.category === 'string' ? meta.category : 'intermediate',
+    origin: meta.origin === 'reference' ? 'reference' : 'produced',
+    outsideRoot: true,
+  }
+}
+
+export async function collectSessionOutsideAssets(logText, roots, sessionStartMs, presentedDeliveries = []) {
+  const produced = new Map()
+  const references = new Map()
+  const outside = (abs) => !roots.some((r) => isInside(r, abs))
+
+  const add = (target, abs, meta) => {
+    if (!outside(abs)) return
+    const key = abs.toLowerCase()
+    if (produced.has(key) || references.has(key)) return
+    const rec = describeOutsideAsset(abs, { sessionStartMs, ...meta })
+    if (rec !== null) target.set(key, rec)
+  }
+
+  for (const d of presentedDeliveries) {
+    add(produced, d.absPath, {
+      presentedAt: d.presentedAt || 0,
+      category: 'final',
+      description: d.description || '',
+      origin: 'produced',
+    })
+  }
+
+  // 脚本把输出路径写在 write/edit 的 content 里，或在 bash/ops_bash 命令行里；
+  // extractAssetInfo 只看结构化字段，读不到这一层。这里解析 arguments 后递归取字符串。
+  const RAW_OUT_RE = /[A-Za-z]:\\[^\s"'|&;<>()*?]+?\.(?:png|jpg|jpeg|webp|gif|bmp|avif|tif|tiff|mp4|webm|mov|m4v|mkv|avi|ogv|mp3|wav|m4a|aac|flac|ogg|oga|opus|wma|py|json|md|txt|csv|dxf|dwg|pdf|zip)/gi
+  const collectArgStrings = (value, out) => {
+    if (typeof value === 'string') { out.push(value); return }
+    if (Array.isArray(value)) { for (const v of value) collectArgStrings(v, out); return }
+    if (value !== null && typeof value === 'object') {
+      for (const v of Object.values(value)) collectArgStrings(v, out)
+    }
+  }
+  for (const line of logText.split('\n')) {
+    if (!line.includes('tool/call')) continue
+    let rec
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec?.type !== 'tool/call') continue
+    const name = rec?.data?.name
+    if (typeof name !== 'string') continue
+    if (!OUTPUT_TOOLS.has(name) && !BASH_TOOLS.has(name)) continue
+    if (name === 'present') continue
+    let args
+    try { args = JSON.parse(rec.data.arguments) } catch { continue }
+    const strings = []
+    collectArgStrings(args, strings)
+    for (const text of strings) {
+      for (const m of text.matchAll(RAW_OUT_RE)) {
+        let abs
+        try { abs = path.resolve(m[0]) } catch { continue }
+        add(produced, abs, { category: 'intermediate', origin: 'produced' })
+      }
+    }
+  }
+
+  for (const [abs, info] of extractAssetInfo(logText, sessionStartMs)) {
+    if (info.presented === true || info.written === true || info.bashMentioned === true) {
+      add(produced, abs, {
+        presentedAt: info.presented === true ? (info.lastMs || 0) : 0,
+        category: info.presented === true ? 'final' : 'intermediate',
+        origin: 'produced',
+      })
+    } else if (info.viewed === true) {
+      add(references, abs, { category: 'input', origin: 'reference', allowOld: true })
+    }
+  }
+
+  // 工作目录来自：会话 cwd、命令 cd 过的目录、已识别产物的父目录。
+  const workDirs = new Map()
+  const rememberDir = (dir, at = 0, fromCommand = false) => {
+    if (typeof dir !== 'string' || dir === '') return
+    let abs
+    try { abs = path.resolve(dir) } catch { return }
+    const key = abs.toLowerCase()
+    const prev = workDirs.get(key)
+    if (prev === undefined) workDirs.set(key, { dir: abs, at, fromCommand })
+    else if (fromCommand === true && prev.fromCommand === false) { prev.at = at; prev.fromCommand = true }
+  }
+  for (const line of logText.split('\n')) {
+    if (!line.includes('"type":"session"')) continue
+    let rec
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec?.type === 'session' && typeof rec.cwd === 'string' && rec.cwd !== '') rememberDir(rec.cwd, 0, false)
+    break
+  }
+  for (const { dir, at } of extractCommandWorkDirs(logText).values()) rememberDir(dir, at, true)
+  for (const abs of [...produced.keys(), ...references.keys()]) rememberDir(path.dirname(abs), 0, false)
+
+  let scanned = 0
+  for (const info of workDirs.values()) {
+    if (scanned >= SESSION_OUTSIDE_MAX * 3) break
+    const walk = async (cur, depth) => {
+      if (depth > 3) return
+      let ents
+      try { ents = await fsp.readdir(cur, { withFileTypes: true }) } catch { return }
+      for (const e of ents) {
+        if (scanned >= SESSION_OUTSIDE_MAX * 3) return
+        if (e.isDirectory()) {
+          if (!SESSION_OUTSIDE_SKIP_DIRS.has(e.name)) await walk(path.join(cur, e.name), depth + 1)
+          continue
+        }
+        if (!e.isFile()) continue
+        scanned += 1
+        const abs = path.join(cur, e.name)
+        if (!outside(abs)) continue
+        let st
+        try { st = await fsp.stat(abs) } catch { continue }
+        if (!st.isFile() || st.mtimeMs < sessionStartMs) continue
+        if (info.fromCommand === true && Math.abs(st.mtimeMs - info.at) > RESULT_MEDIA_WINDOW_MS) continue
+        const key = abs.toLowerCase()
+        if (produced.has(key) || references.has(key)) continue
+        add(produced, abs, { category: 'intermediate', origin: 'produced' })
+      }
+    }
+    await walk(info.dir, 0)
+  }
+
+  const asList = (map) => [...map.values()]
+    .sort((a, b) => Math.max(b.presentedAt || 0, b.mtime) - Math.max(a.presentedAt || 0, a.mtime))
+    .slice(0, SESSION_OUTSIDE_MAX)
+  return { produced: asList(produced), references: asList(references) }
+}
 /**
  * 解析宿主「分叉会话」的继承边界（2026-11-24）。
  *
@@ -924,6 +1108,12 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
   await mergeCommandWorkMedia(logText)
   // v1.6.8：本会话 present 过、但落在产出根之外的媒体（对话交付，只读引用）。
   const presentedDeliveries = extractPresentedDeliveries(logText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)
+  let outsideAssets = await collectSessionOutsideAssets(logText, roots, sessionStartMs, presentedDeliveries)
+  const mergeOutside = (target, list) => {
+    for (const d of list) {
+      if (!target.some((x) => x.absPath.toLowerCase() === d.absPath.toLowerCase())) target.push(d)
+    }
+  }
 
   // 修法 C：合并所有子会话（子智能体）的产出路径
   const subLogs = await findSubSessionLogs(sessionsDir, sessionId)
@@ -932,9 +1122,13 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     if (subText === '') continue
     await mergeResultMedia(subText)
     await mergeCommandWorkMedia(subText)
-    for (const d of extractPresentedDeliveries(subText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)) {
+    const subPresented = extractPresentedDeliveries(subText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)
+    for (const d of subPresented) {
       if (!presentedDeliveries.some((x) => x.absPath.toLowerCase() === d.absPath.toLowerCase())) presentedDeliveries.push(d)
     }
+    const subOutside = await collectSessionOutsideAssets(subText, roots, sessionStartMs, subPresented)
+    mergeOutside(outsideAssets.produced, subOutside.produced)
+    mergeOutside(outsideAssets.references, subOutside.references)
     for (const [abs, info] of extractAssetInfo(subText, sessionStartMs)) {
       const existing = allAssets.get(abs)
       if (existing) {
@@ -1045,8 +1239,9 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     categoryByRel,
     sessionDirs: [...sessionDirs],
     sessionDirsAbs: [...sessionDirsAbs],
-    // v1.6.8：present 给老板但落在产出根外的媒体，前端只读展示
-    presentedDeliveries,
+    // 2026-12-02：产出根外、但确属本对话的「本次产出」与「引用资料」分开下发
+    presentedDeliveries: outsideAssets.produced,
+    referencedDeliveries: outsideAssets.references,
     subSessions: subLogs.length,
   }
 }
@@ -1114,6 +1309,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   let sessionStartMs = 0
   // v1.6.8：当前对话的「对话交付」分区（产出根外的 present 媒体）
   let delivered = []
+  let referenced = []
   if (isSession) {
     scopeInfo = await resolveSessionScope(config, sessionId, opts.roots)
     sessionStartMs = Number(scopeInfo.sessionStartMs) || 0
@@ -1169,6 +1365,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
 
   // 会话索引：建立「文件 → 所属对话 + 分类」的映射，供全局按对话分组用
   delivered = Array.isArray(scopeInfo.presentedDeliveries) ? scopeInfo.presentedDeliveries : []
+  referenced = Array.isArray(scopeInfo.referencedDeliveries) ? scopeInfo.referencedDeliveries : []
 
   const sessionsDir = typeof config?.sessionsDir === 'string' && config.sessionsDir !== ''
     ? path.resolve(config.sessionsDir)
@@ -1832,7 +2029,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
 
   // v1.6.8：只有本次展示过的交付绝对路径才允许媒体路由按 abs 读取，
   // 30 分钟自动过期；没登记的一律 404。
-  rememberDeliveryPaths(delivered.map((d) => d.absPath))
+  rememberDeliveryPaths([...delivered, ...referenced].map((d) => d.absPath))
 
   return {
     kind,
@@ -1868,6 +2065,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     items: visible,
     // v1.6.8：当前对话专属的只读交付分区（全局视图恒为空）
     delivered: isSession ? delivered : [],
+    // 2026-12-02：Agent 读过但没有写出证据的文件，单独给「引用资料」分区
+    referenced: isSession ? referenced : [],
     total,
     // 2026-11-15：分类小数字按「本视图全部」算，不能只数第一页 60 张。
     // 全局视图靠 groups[].counts，当前对话视图没有 groups，前端以前只能数 items，

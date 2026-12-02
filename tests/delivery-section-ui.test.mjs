@@ -12,15 +12,17 @@ const CLIENT = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const SCAN = fs.readFileSync(new URL('../host/scan.js', import.meta.url), 'utf8')
 const HTTP = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
 
-test('U1 前端有交付分区、角标与只读提示的文案', () => {
-  assert.ok(CLIENT.includes("deliveredSection: '对话交付'"))
-  assert.ok(CLIENT.includes("deliveredBadge: '引用'"))
+test('U1 前端有「本次产出 / 引用资料」两块分区与各自角标', () => {
+  assert.ok(CLIENT.includes("deliveredSection: '本次产出'"))
+  assert.ok(CLIENT.includes("referencedSection: '引用资料'"))
+  assert.ok(CLIENT.includes("referencedBadge: '引用'"))
   assert.ok(CLIENT.includes('dg-deliveredBadge'))
 })
 
-test('U2 只有当前对话视图、只有媒体画廊才渲染交付分区', () => {
+test('U2 两块分区都只在当前对话视图渲染，且按图片/音视频/文件分流', () => {
   assert.ok(CLIENT.includes("scope === 'session' && Array.isArray(data?.delivered)"))
-  assert.ok(CLIENT.includes("if (kind === 'image') return it?.mediaType !== 'video'"))
+  assert.ok(CLIENT.includes("scope === 'session' && Array.isArray(data?.referenced)"))
+  assert.ok(CLIENT.includes('const outsideKindMatch = (it) => {'))
 })
 
 test('U3 交付卡片不进批量框选（不写 data-gallery-card-wrap）', () => {
@@ -51,6 +53,8 @@ test('U7 交付项右键菜单放开复制文件/打开所在位置，继续屏�
   const start = CLIENT.indexOf('...(ctxMenu.isDelivery === true')
   assert.ok(start > 0)
   const block = CLIENT.slice(start, start + 800)
+  assert.ok(CLIENT.includes("String(item?.relPath ?? '').startsWith('@@delivery@@') && item?.origin !== 'produced'"),
+    '只有引用资料才走只读菜单；本次产出不能误伤')
   for (const key of ['onHide', 'onDelete', 'onEditLabel', 'onResetLabel']) {
     assert.ok(block.includes(key + ': undefined'), '应屏蔽 ' + key)
   }
@@ -83,4 +87,12 @@ test('U6 媒体路由与 raw 操作都识别交付前缀', () => {
   assert.ok(HTTP.includes("const DELIVERY_PREFIX = '@@delivery@@'"))
   assert.ok(HTTP.includes("await resolveDeliveryAbsolute(deliveryAbs, resolved.maxMediaBytes)"))
   assert.ok(HTTP.includes("rawPath.startsWith('@@delivery@@')"))
+})
+
+test('U9 后端把本次产出与引用资料分开下发', () => {
+  assert.ok(SCAN.includes('export async function collectSessionOutsideAssets'))
+  assert.ok(SCAN.includes('presentedDeliveries: outsideAssets.produced'))
+  assert.ok(SCAN.includes('referencedDeliveries: outsideAssets.references'))
+  assert.ok(SCAN.includes("origin: meta.origin === 'reference' ? 'reference' : 'produced'"))
+  assert.ok(CLIENT.includes('referencedSectionNode,'))
 })

@@ -907,10 +907,13 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: '当前对话',
       scopeGlobalHint: '按对话分组的全部产出',
       scopeSessionHint: '仅本对话产出过的文件',
-      // v1.6.8：对话交付（present 到产出根外的文件，只读引用）
-      deliveredSection: '对话交付',
-      deliveredBadge: '引用',
-      deliveredHint: '助手在对话里交付的文件，不在产出目录内；只读，不提供删除或移动',
+      // 2026-12-02：产出根外、但属于本对话的「本次产出」与「引用资料」分开
+      deliveredSection: '本次产出',
+      deliveredBadge: '产出',
+      deliveredHint: '本对话新生成或交付的文件；即使不在固定产出目录内，也照样纳入资产台',
+      referencedSection: '引用资料',
+      referencedBadge: '引用',
+      referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与本次产出分开',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
       inheritedDeleteWarn: '此文件继承自主线，删除将从源对话资产同步删除',
@@ -1445,9 +1448,11 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: 'This chat',
       scopeGlobalHint: 'All outputs, grouped by conversation',
       scopeSessionHint: 'Only files produced in this chat',
-      deliveredSection: 'Shared in chat',
-      deliveredBadge: 'Reference',
-      deliveredHint: 'File shared by the assistant in this chat, outside the output folders; read-only',
+      deliveredSection: 'Outputs in chat',
+      deliveredBadge: 'Output',
+      deliveredHint: 'New or delivered files from this chat, even outside the configured output folders',
+      referencedBadge: 'Reference',
+      referencedHint: 'Files the agent only viewed in this chat, with no write evidence',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
       inheritedDeleteWarn: 'Inherited from the parent chat — deleting it will also remove it from the source chat’s assets',
@@ -11130,7 +11135,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             : buildAbsPath(view.status === 'ready' ? view.data.root : '', item.relPath)),
           // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 移动 / 改标签会打到原文件，
           // 只留查看 / 引用 / 标记。判据用 relPath 前缀，与宿主路由一致。
-          isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@'),
+          isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@') && item?.origin !== 'produced',
           x: event.clientX,
           y: event.clientY,
         })
@@ -12202,16 +12207,23 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [data])
       const items = data?.items ?? []
       /**
-       * v1.6.8：对话交付 —— 助手 present 过、但落在产出根之外的媒体。
-       * 只在「当前对话」视图出现；只读，不进批量 / 标记 / 删除，也不进全局资产。
+       * 2026-12-02：产出根外、但属于本对话的两类文件分开渲染。
+       * 产出：write/edit/命令生成/present 有写出证据；引用：只有 read_image 读过。
        */
+      const outsideKindMatch = (it) => {
+        const ext = String(it?.extension ?? '').toLowerCase()
+        const isAudio = /^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
+        const isVideo = it?.mediaType === 'video'
+        const isImage = it?.mediaType === 'image' || (!isAudio && !isVideo && /^\.(png|jpg|jpeg|webp|gif|bmp|avif|tif|tiff)$/.test(ext))
+        if (kind === 'media') return isVideo || isAudio
+        if (kind === 'image') return isImage
+        return !isVideo && !isAudio && !isImage
+      }
       const deliveredItems = scope === 'session' && Array.isArray(data?.delivered)
-        ? data.delivered.filter((it) => {
-            const ext = String(it?.extension ?? '').toLowerCase()
-            if (kind === 'media') return it?.mediaType === 'video' || /^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
-            if (kind === 'image') return it?.mediaType !== 'video' && !/^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
-            return false
-          })
+        ? data.delivered.filter(outsideKindMatch)
+        : []
+      const referencedItems = scope === 'session' && Array.isArray(data?.referenced)
+        ? data.referenced.filter(outsideKindMatch)
         : []
       /**
        * 顶部分类筛选后的可见条目（v0.14.3）。
@@ -12889,7 +12901,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               onClick: () => setSettingsOpen(true),
             }, t('changeRoot'))),
         ])
-      } else if (items.length === 0 && deliveredItems.length === 0) {
+      } else if (items.length === 0 && deliveredItems.length === 0 && referencedItems.length === 0) {
         // v1.6.10：present 交付图不落在产出根内，items 天然为 0 —— 不能只看
         // items.length 就判空，否则「对话交付」分区被整段吞掉（1.6.8 起的老 bug）。
         // 当前对话为空时，要区分：会话记录没找到 / 日志空 / 找到了但确实没产出
@@ -13481,8 +13493,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
               onOpen: (opened, anchorEl) => openViewer(visibleItems.indexOf(opened), anchorEl, visibleItems),
             }), item, item.relPath))
-      // v1.6.8：对话交付分区。卡片不写 data-gallery-card-wrap，批量框选不命中；
-      // 不挂标签 / 删除按钮，点开只在新标签查看，保持只读。
+      // 2026-12-02：本次产出分区。按成稿 / 过程稿角标显示，与「引用资料」彻底分开。
       const deliveredSectionNode = deliveredItems.length > 0
         ? h('div', { className: 'dg-deliveredSection', key: 'deliveredSection' }, [
             h('div', { className: 'dg-deliveredHead', key: 'head' }, [
@@ -13490,9 +13501,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               h('span', { key: 'hint', title: t('deliveredHint'), className: 'dg-hintDot' }, '?'),
             ]),
             h('div', { className: 'dg-grid', key: 'grid' }, deliveredItems.map((item) => {
-              // v1.6.8 修正：交付卡片接回面板内查看 / 引用 / 标记。
               // relPath 带 @@delivery@@ 前缀，raw / marks / media 路由都认它；
-              // 删除 / 隐藏 / 移动 / 改标签在右键菜单里单独屏蔽，绝不碰原文件。
+              // 本分区是本次产出，角标按成稿 / 过程稿显示。
               const inner = kind === 'media'
                 ? h(MediaCard, {
                     key: item.relPath, item, t, limiter: limiter.current,
@@ -13516,7 +13526,43 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 title: t('deliveredHint') + '\n' + String(item.absPath ?? ''),
               }, [
                 inner,
-                h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t('deliveredBadge')),
+                h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t(item.category === 'final' ? 'catFinal' : item.category === 'input' ? 'catInput' : 'catIntermediate')),
+              ])
+            })),
+          ])
+        : null
+
+      const referencedSectionNode = referencedItems.length > 0
+        ? h('div', { className: 'dg-deliveredSection dg-referenceSection', key: 'referencedSection' }, [
+            h('div', { className: 'dg-deliveredHead', key: 'head' }, [
+              h('span', { key: 'title' }, t('referencedSection') + ' · ' + referencedItems.length),
+              h('span', { key: 'hint', title: t('referencedHint'), className: 'dg-hintDot' }, '?'),
+            ]),
+            h('div', { className: 'dg-grid', key: 'grid' }, referencedItems.map((item) => {
+              const inner = kind === 'media'
+                ? h(MediaCard, {
+                    key: item.relPath, item, t, limiter: limiter.current,
+                    absPath: item.absPath,
+                    onPlay: (target) => setMediaPlaying(target),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
+                  })
+                : h(Card, {
+                    key: item.relPath, item, t, limiter: limiter.current,
+                    nameCounts: new Map(),
+                    onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
+                  })
+              return h('div', {
+                className: 'dg-cardWrap dg-deliveredWrap',
+                key: item.relPath + ':wrap',
+                'data-gallery-referenced': '1',
+                draggable: false,
+                title: t('referencedHint') + '\n' + String(item.absPath ?? ''),
+              }, [
+                inner,
+                h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t('referencedBadge')),
               ])
             })),
           ])
@@ -13542,10 +13588,11 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           }, [
             marqueeNode,
             deliveredSectionNode,
+            referencedSectionNode,
             (visibleItems.length > 0
 
               ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}${kind === 'media' ? ' dg-mediaGrid' : ''}`, key: 'grid' }, kind === 'media' ? mediaGridChildren : gridChildren)
-              : deliveredItems.length > 0 ? null
+              : (deliveredItems.length > 0 || referencedItems.length > 0) ? null
                 : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
 
             data.scan.capped
@@ -13986,7 +14033,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     },
                   }
                 : {}),
-              // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 改标签会打到原文件，一律屏蔽。
+              // 引用资料在产出根之外，删除 / 隐藏 / 改标签一律屏蔽；本次产出不在此列。
               // 复制文件本体（写系统剪贴板）与打开所在位置（资源管理器定位）是只读操作，
               // 继续开放；两者仍由 Host 按本次交付白名单解析，前端不拼路径。
               // 标记（批注 / 区域标记）在查看器里做，走 marks 按 relPath 落盘，不碰原文件。

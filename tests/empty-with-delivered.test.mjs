@@ -15,19 +15,19 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 
-test('空状态分支：items 与 delivered 都为空才进入', () => {
+test('空状态分支：items / delivered / referenced 都为空才进入', () => {
   assert.ok(
-    CLIENT.includes('} else if (items.length === 0 && deliveredItems.length === 0) {'),
-    '空状态判断必须把交付图算进去，否则 items=0 时交付分区被吞')
+    CLIENT.includes('} else if (items.length === 0 && deliveredItems.length === 0 && referencedItems.length === 0) {'),
+    '空状态判断必须把产出与引用都算进去，否则 items=0 时分区被吞')
   assert.ok(
     !CLIENT.includes('} else if (items.length === 0) {'),
     '不能再退回只看 items.length 的旧判断')
 })
 
-test('正常分支：有交付图且无 items 时不显示筛选为空提示', () => {
-  const marker = ': deliveredItems.length > 0 ? null'
+test('正常分支：有产出或引用且无 items 时不显示筛选为空提示', () => {
+  const marker = ': (deliveredItems.length > 0 || referencedItems.length > 0) ? null'
   assert.ok(CLIENT.includes(marker),
-    '有交付图时不应再渲染 filterEmptyHint')
+    '有分区卡片时不应再渲染 filterEmptyHint')
 })
 
 test('交付分区仍只在当前对话视图渲染', () => {
