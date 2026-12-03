@@ -11,9 +11,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = 'G:/DSH产出/2026-11-10-v0142-label-feedback'
-const client = fs.readFileSync(ROOT + '/client.js', 'utf8')
+// 2026-12-03 换机：原先硬编码旧机源码目录 G:/DSH产出/2026-11-10-v0142-label-feedback，
+// 换机后必然 ENOENT。改为按本文件位置推算仓库根，任何机器、任何盘符都能跑。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const client = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 
 /** 与 writeDraftToComposer 内实现一致的探针算法（改实现时这里要同步） */
 function probeOf(text) {
@@ -87,7 +91,7 @@ test('④ 提示文案与红线：中英文都要有，附图绝不发送、绝�
 })
 
 test('⑤ 行尾口径：前端保持 CRLF，无裸 LF、无双 CR', () => {
-  const raw = fs.readFileSync(ROOT + '/client.js', 'latin1')
+  const raw = fs.readFileSync(path.join(ROOT, 'client.js'), 'latin1')
   assert.ok((raw.match(/\r\n/g) || []).length > 10000)
   assert.equal((raw.match(/(?<!\r)\n/g) || []).length, 0, '裸 LF 必须为 0')
   assert.equal((raw.match(/\r\r\n/g) || []).length, 0, '双 CR 必须为 0')

@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process'
 
 import { ROUTE, MEDIA_ROUTE } from './constants.js'
 import { isInside } from './fsutil.js'
-import { cropMediaFile } from './trim.js'
+import { cropMediaFile, findFfmpeg } from './trim.js'
 import {
   resolveOptions, readSettingsFile, readHiddenList,
   readHiddenSessions, writeHiddenSessions,
@@ -2940,21 +2940,13 @@ export function registerOpsRoute(ctx, config) {
           }
 
 
-          /** 探测本机 ffmpeg；优先固定安装路径，其次 PATH；都没有返回 null。 */
-          async function findFfmpeg() {
-            const candidates = [
-              'G:/Program Files/ffmpeg/bin/ffmpeg.exe',
-              'G:/Program Files (x86)/ffmpeg/bin/ffmpeg.exe',
-            ]
-            for (const c of candidates) {
-              try {
-                const abs = path.resolve(c)
-                await fsp.access(abs, 0)
-                return abs
-              } catch { /* 换下一个 */ }
-            }
-            return 'ffmpeg'
-          }
+          /**
+           * 探测本机 ffmpeg。
+           *
+           * 2026-12-03 换机：这里原先内联了一份把路径写死成旧机 G:/Program Files/ffmpeg
+           * 的副本，与 host/trim.js 的 findFfmpeg 重复且会各自漂移。改为直接复用
+           * trim.js 的同一实现（支持 DSH_GALLERY_FFMPEG、常见安装位、PATH 兜底）。
+           */
 
           /** 跑一次 ffmpeg，收集 stderr 便于失败定位；非 0 退出码视为失败。 */
           function runFfmpeg(ffmpeg, args) {

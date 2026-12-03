@@ -34,17 +34,26 @@ function run(bin, args) {
 
 const ffmpeg = await findFfmpeg()
 const ffprobe = await findFfprobe(ffmpeg)
-assert.ok(ffprobe !== null, '本机找不到 ffprobe，无法做时长校验')
+
+// 2026-12-03 换机：原先在模块顶层 `assert.ok(ffprobe !== null)` 硬断言，
+// 本机没装 ffmpeg/ffprobe（旧机在 G:/Program Files/ffmpeg）时整份文件直接崩，
+// 连带把纯源码契约用例也拖红。改为「真实二进制缺失时只跳过跑真链路的三条」，
+// 与 crop-media.test.mjs 的 skip 口径一致，不制造假失败。
+const canRunReal = ffprobe !== null && spawnSync(ffmpeg, ['-version'], { windowsHide: true }).status === 0
+const skipReal = canRunReal ? false : '本机没有可用的 ffmpeg/ffprobe，跳过真实链路用例'
+
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-crop-host-'))
 after(async () => { await fs.rm(dir, { recursive: true, force: true }) })
 
 const mp4 = path.join(dir, 'fixture.mp4')
 const mp3 = path.join(dir, 'fixture.mp3')
-run(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
-  '-i', 'testsrc=size=160x120:rate=25', '-t', '6',
-  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '25', mp4])
-run(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
-  '-i', 'sine=frequency=440:duration=4', '-c:a', 'libmp3lame', mp3])
+if (canRunReal) {
+  run(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+    '-i', 'testsrc=size=160x120:rate=25', '-t', '6',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '25', mp4])
+  run(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+    '-i', 'sine=frequency=440:duration=4', '-c:a', 'libmp3lame', mp3])
+}
 
 // ---- 1. 真函数命名契约 ----
 test('tmpPathFor 保留扩展名（含中文名 / 大写扩展 / 目录带点）', () => {
@@ -56,7 +65,7 @@ test('tmpPathFor 保留扩展名（含中文名 / 大写扩展 / 目录带点）
 })
 
 // ---- 2. Host 链路：视频 ----
-test('视频：tmpPathFor → cropMediaFile → rename → ffprobe 时长正确', async () => {
+test('视频：tmpPathFor → cropMediaFile → rename → ffprobe 时长正确', { skip: skipReal }, async () => {
   const finalAbs = path.join(dir, '裁剪-卖炭翁_20261113-121500.mp4')
   const tmpAbs = tmpPathFor(finalAbs, 'unit')
   assert.equal(path.extname(tmpAbs), '.mp4')
@@ -68,7 +77,7 @@ test('视频：tmpPathFor → cropMediaFile → rename → ffprobe 时长正确'
 })
 
 // ---- 3. Host 链路：音频 ----
-test('音频：tmpPathFor → cropMediaFile → rename → ffprobe 时长正确', async () => {
+test('音频：tmpPathFor → cropMediaFile → rename → ffprobe 时长正确', { skip: skipReal }, async () => {
   const finalAbs = path.join(dir, '裁剪-口播_20261113-121500.MP3')
   const tmpAbs = tmpPathFor(finalAbs, 'unit')
   assert.equal(path.extname(tmpAbs), '.MP3')
@@ -80,7 +89,7 @@ test('音频：tmpPathFor → cropMediaFile → rename → ffprobe 时长正确'
 })
 
 // ---- 4. 坏命名对照组：钉死根因，防有人改回 .tmp 后缀 ----
-test('坏命名（xxx.mp4.tmp-x）确实会让 ffmpeg 无法推断容器', async () => {
+test('坏命名（xxx.mp4.tmp-x）确实会让 ffmpeg 无法推断容器', { skip: skipReal }, async () => {
   const bad = path.join(dir, 'bad.mp4.tmp-unit')
   await assert.rejects(
     () => cropMediaFile({ ffmpeg, src: mp4, start: 0.5, end: 2, out: bad, outExt: 'mp4', kind: 'video' }),

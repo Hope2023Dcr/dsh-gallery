@@ -8,8 +8,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const client = fs.readFileSync('G:/DSH产出/2026-11-10-v0142-label-feedback/client.js', 'utf8')
+// 2026-12-03 换机：原先硬编码旧机源码目录 G:/DSH产出/...，换机后必然 ENOENT。
+// 改为按本文件位置推算仓库根，任何机器、任何盘符都能跑。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const client = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 
 test('① 取图失败先重试两次，不是一次失败就永久占位', () => {
   assert.match(client, /const run = \(attempt = 0\) => \{/, '入口要带重试计数')
