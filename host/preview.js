@@ -169,7 +169,7 @@ async function pruneCache() {
   }
   const files = []
   for (const e of entries) {
-    if (!e.isFile() || !(e.name.endsWith('.svg') || e.name.endsWith('.pdf.json'))) continue
+    if (!e.isFile() || !(e.name.endsWith('.svg') || e.name.endsWith('.json'))) continue
     const full = path.join(CACHE_DIR, e.name)
     try {
       const st = await fsp.stat(full)
@@ -215,6 +215,11 @@ async function convertDwgToDxf(dwgPath, accPath) {
 const MAX_PDF_PAGE_BYTES = 8 * 1024 * 1024
 /** 整份 PDF 所有页加起来的上限，防止一次响应几十 MB 把面板拖死。 */
 const MAX_PDF_TOTAL_BYTES = 32 * 1024 * 1024
+/**
+ * PDF 渲染倍率的缓存版本号，必须与 preview_render.py 的 PDF_RENDER_SCALE 对应。
+ * 改倍率时同步改这里，老的低清缓存才会失效（缓存文件名带这个标记）。
+ */
+const PDF_SCALE_TAG = 's4'
 
 /**
  * PDF → 每页一张 PNG（base64 内联，前端直接 <img>）。
@@ -225,7 +230,8 @@ const MAX_PDF_TOTAL_BYTES = 32 * 1024 * 1024
  * 实测老板那份布局方案：1 页、132ms、236KB。
  */
 async function renderPdf(absPath, key, config) {
-  const cacheFile = path.join(CACHE_DIR, key + '.pdf.json')
+  // 倍率写在文件名里：调了 PDF_RENDER_SCALE 就该重新渲，而不是继续命中旧的低清缓存。
+  const cacheFile = path.join(CACHE_DIR, key + '.pdf.' + PDF_SCALE_TAG + '.json')
   try {
     const raw = await fsp.readFile(cacheFile, 'utf8')
     const hit = JSON.parse(raw)

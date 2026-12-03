@@ -148,55 +148,58 @@ test('D7 滚轮以光标为不动点缩放', () => {
   assert.ok(CLIENT.includes("node.addEventListener('wheel', onWheel, { passive: false })"),
     'passive:false 才能 preventDefault，否则滚轮穿透去滚资产网格')
   assert.ok(CLIENT.includes('event.preventDefault()'), '拦下默认滚动')
-  assert.ok(CLIENT.includes('const ax = event.clientX - rect.left + node.scrollLeft'),
-    '锚点取光标在容器内的位置（含已滚动的偏移）')
-  assert.ok(CLIENT.includes('const ay = event.clientY - rect.top + node.scrollTop'))
+  assert.ok(CLIENT.includes('zoomDrawingTo(cur * factor, event.clientX - rect.left, event.clientY - rect.top)'),
+    '传光标在容器内的位置，滚动量由 zoomDrawingTo 内部并进去')
   assert.ok(CLIENT.includes('const factor = event.deltaY > 0 ? 1 / 1.18 : 1.18'))
 
   const zoomTo = sliceFrom('const zoomDrawingTo')
-  assert.ok(!/setDrawingView\(\s*\(/.test(zoomTo), '平移不能在 setState updater 里算，严格模式会跑两遍')
-  assert.ok(zoomTo.includes('drawingViewRef.current = { zoom, x: nx, y: ny }'),
-    '算完先写镜像，连续滚轮下一帧才读得到最新倍率')
+  assert.ok(zoomTo.includes('ux: (node.scrollLeft + ax) / cur'), '按当前倍率反推内容坐标，锚点才不会偏')
   assert.ok(zoomTo.includes('Math.min(DRAWING_MAX_ZOOM, Math.max(1, target))'), '下限 1 倍，上限封顶')
+  assert.ok(zoomTo.includes('setDrawingZoom(zoom)'), '倍率要推给 React，否则画面不动')
+  assert.ok(!/setDrawingZoom\(\s*\(/.test(zoomTo), '别在 setState updater 里碰 DOM，严格模式会跑两遍')
 })
 
-test('D8 放大后可拖动平移，双击复位', () => {
+test('D8 放大后可拖动平移（拖的是滚动条），双击复位', () => {
   assert.ok(CLIENT.includes('const onDrawingPointerDown = (event) =>'))
-  assert.ok(CLIENT.includes('if (drawingViewRef.current.zoom <= 1) return'),
+  assert.ok(CLIENT.includes('if (drawingZoomRef.current <= 1) return'),
     '100% 时不接管指针，否则点一下就被当成拖动')
   assert.ok(CLIENT.includes('setPointerCapture(event.pointerId)'), '拖出容器也要跟手')
+  assert.ok(CLIENT.includes('node.scrollLeft = drag.sx - (event.clientX - drag.x)'),
+    '放大靠布局尺寸，所以平移就是拖滚动')
   assert.ok(CLIENT.includes('const onDrawingPointerMove = (event) =>'))
   assert.ok(CLIENT.includes('const onDrawingDoubleClick = (event) =>'))
-  assert.ok(CLIENT.includes("if (drawingViewRef.current.zoom > 1) { resetDrawingView(); return }"),
+  assert.ok(CLIENT.includes('if (drawingZoomRef.current > 1) { resetDrawingView(); return }'),
     '双击在放大态回 100%')
   assert.ok(CLIENT.includes('zoomDrawingTo(2, event.clientX - rect.left, event.clientY - rect.top)'),
     '100% 时双击以光标为中心放大到 2 倍')
-  assert.ok(CLIENT.includes("cursor: drawingView.zoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default'"),
+  assert.ok(CLIENT.includes("cursor: drawingZoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default'"),
     '放大后给抓手指针')
 })
 
 test('D9 缩放控件与状态隔离', () => {
   assert.ok(CLIENT.includes("t('drawingZoomIn')") && CLIENT.includes("t('drawingZoomOut')"), '± 按钮')
-  assert.ok(CLIENT.includes("Math.round(drawingView.zoom * 100) + '%'"), '显示当前百分比')
+  assert.ok(CLIENT.includes("Math.round(drawingZoom * 100) + '%'"), '显示当前百分比')
   assert.ok(CLIENT.includes('onClick: resetDrawingView'), '点百分比直接回 100%')
   assert.ok(CLIENT.includes("t('drawingZoomTip')"), '浮层里提示「滚轮缩放 · 拖动平移 · 双击复位」')
-  // 换图纸必须复位，否则新图沿用上一张的平移，看着像没画全
+  // 换图纸必须复位，否则新图沿用上一张的位置，看着像没画全
   assert.ok(CLIENT.includes('resetDrawingView()') && CLIENT.includes('[t, resetDrawingView]'),
     '打开新图纸时复位，且进 openDrawingPreview 的依赖')
-  // 与图片查看器的 viewRef 必须是两份，互不干扰
-  assert.ok(!CLIENT.includes('drawingViewRef.current = viewRef.current'), '不能与查看器共用一份视图状态')
+  // 与图片查看器的缩放状态必须是两份
+  assert.ok(!CLIENT.includes('drawingZoomRef.current = viewRef.current'), '不能与查看器共用一份缩放状态')
 })
 
 test('D10 多页 PDF 在 100% 时把滚轮让给浏览器翻页', () => {
   assert.ok(CLIENT.includes("const multiPage = drawingPreview.mode === 'pdf' && (drawingPreview.urls || []).length > 1"))
-  assert.ok(CLIENT.includes('if (multiPage && cur.zoom === 1) return'), '还没放大时滚轮用来翻页更顺手')
-  // 单图要撑满高度做「适应窗口」，PDF 页面栈要自然高度，否则第二页滚不到
-  assert.ok(CLIENT.includes("drawingPreview.mode === 'pdf' ? { minHeight: '100%' } : { height: '100%' }"))
+  assert.ok(CLIENT.includes('if (multiPage && cur === 1) return'), '还没放大时滚轮用来翻页更顺手')
+  // 单图按倍率撑高，PDF 页面栈高度交给内容，否则每页会被按比例拉高、和自身宽高比打架
+  assert.ok(CLIENT.includes("? { height: 'auto' }"))
+  assert.ok(CLIENT.includes(": { height: (drawingZoom * 100) + '%' }"))
 })
 
 /**
- * 把 client.js 里的 zoomDrawingTo 原样取出来执行。
- * 比「断言源码里出现了某段字符串」强一层：公式真被改坏（比如 ratio 写反、少减一次 pan），
+ * 把 client.js 里的 zoomDrawingTo 原样取出来执行，并复刻 useLayoutEffect 里那一步
+ * 「按锚点校正滚动位置」。
+ * 比只用字符串断言强一层：公式真被改坏（少减一次 scroll、ratio 写反），
  * 这里的数值断言会直接红，而不是等老板滚轮一试才发现图往边上跑。
  */
 function loadZoomDrawingTo() {
@@ -207,46 +210,77 @@ function loadZoomDrawingTo() {
   assert.ok(end > 0)
   const block = tail.slice(0, end + '}, [])'.length)
   const fakeReact = { useCallback: (fn) => fn }
-  const ref = { current: { zoom: 1, x: 0, y: 0 } }
-  let last = null
+  const zoomRef = { current: 1 }
+  const anchorRef = { current: null }
+  const body = { scrollLeft: 0, scrollTop: 0 }
   const fn = new Function(
-    'React', 'DRAWING_MAX_ZOOM', 'drawingViewRef', 'setDrawingView',
+    'React', 'DRAWING_MAX_ZOOM', 'drawingZoomRef', 'drawingAnchorRef', 'drawingBodyRef', 'setDrawingZoom',
     `${block}; return zoomDrawingTo;`,
-  )(fakeReact, 8, ref, (v) => { last = v })
-  return { zoomDrawingTo: fn, ref, last: () => last }
+  )(fakeReact, 20, zoomRef, anchorRef, { current: body }, () => {})
+  return {
+    zoomDrawingTo: fn,
+    body,
+    zoom: () => zoomRef.current,
+    /** 复刻 useLayoutEffect：尺寸更新后按锚点校正滚动 */
+    flush() {
+      const a = anchorRef.current
+      if (a === null) return
+      anchorRef.current = null
+      body.scrollLeft = a.ux * zoomRef.current - a.ax
+      body.scrollTop = a.uy * zoomRef.current - a.ay
+    },
+  }
 }
 
 test('D11 缩放不变量：光标下的内容点在缩放前后停在同一位置', () => {
-  const { zoomDrawingTo, ref, last } = loadZoomDrawingTo()
-  // 内容坐标 (300,200) 处的那个像素 —— 1 倍时看到的就是它
-  const u = { x: 300, y: 200 }
-  for (const target of [1.18, 2, 4, 8]) {
-    zoomDrawingTo(target, 300, 200)
-    const v = ref.current
-    assert.equal(v.zoom, target)
-    const screenX = v.x + v.zoom * u.x
-    const screenY = v.y + v.zoom * u.y
+  const v = loadZoomDrawingTo()
+  // 1 倍、未滚动时光标落在 (300,200)，它对应的内容坐标就是 (300,200)
+  const ux = 300
+  const uy = 200
+  for (const target of [1.18, 2, 5, 12]) {
+    v.zoomDrawingTo(target, 300, 200)
+    v.flush()
+    assert.equal(v.zoom(), target)
+    const screenX = ux * v.zoom() - v.body.scrollLeft
+    const screenY = uy * v.zoom() - v.body.scrollTop
     assert.ok(Math.abs(screenX - 300) < 1e-6, `${target} 倍时光标横向漂了 ${(screenX - 300).toFixed(3)}px`)
     assert.ok(Math.abs(screenY - 200) < 1e-6, `${target} 倍时光标纵向漂了 ${(screenY - 200).toFixed(3)}px`)
-    // 状态必须同时推给 React（否则画面不动）和镜像 ref（否则下一次滚动读到旧值）
-    assert.deepEqual(last(), v, 'setDrawingView 与镜像必须一致')
   }
-  // 连续滚动十次：以每次 1.18 倍累积，锚点不能慢慢漂走
-  const fresh = loadZoomDrawingTo()
+  // 连续滚轮十次：以每次 1.18 倍累积，锚点不能慢慢漂走
+  const f = loadZoomDrawingTo()
   let z = 1
   for (let i = 0; i < 10; i += 1) {
-    z = Math.min(8, z * 1.18)
-    fresh.zoomDrawingTo(z, 300, 200)
-    const v = fresh.ref.current
-    assert.ok(Math.abs(v.x + v.zoom * u.x - 300) < 1e-6, `第 ${i + 1} 次滚动后开始漂`)
-    assert.ok(Math.abs(v.y + v.zoom * u.y - 200) < 1e-6)
+    z = Math.min(20, z * 1.18)
+    f.zoomDrawingTo(z, 300, 200)
+    f.flush()
+    assert.ok(Math.abs(ux * f.zoom() - f.body.scrollLeft - 300) < 1e-6, `第 ${i + 1} 次滚动后开始漂`)
+    assert.ok(Math.abs(uy * f.zoom() - f.body.scrollTop - 200) < 1e-6)
   }
-  // 回 100% 必须把平移清零，否则再放大会从偏移位置起步
-  zoomDrawingTo(1, 300, 200)
-  assert.deepEqual(ref.current, { zoom: 1, x: 0, y: 0 })
-  // 下限 1 倍、上限 8 倍
-  zoomDrawingTo(0.3, 0, 0)
-  assert.equal(ref.current.zoom, 1, '低于 1 倍没有意义，图会缩成一个小点')
-  zoomDrawingTo(20, 0, 0)
-  assert.equal(ref.current.zoom, 8)
+  // 上下限：低于 1 倍图会缩成小点，高于上限会迷失
+  f.zoomDrawingTo(0.2, 0, 0)
+  assert.equal(f.zoom(), 1)
+  f.zoomDrawingTo(999, 0, 0)
+  assert.equal(f.zoom(), 20)
+})
+
+test('D12 放大靠布局尺寸，不靠 CSS transform', () => {
+  // 这是「放大了还清晰」的根：宽度按倍率给，浏览器按新尺寸重绘矢量内容。
+  // 改回 transform: scale 就等于把光栅化结果拉大，倍数一高线条就成块（老板实测「仍是缩略图」）。
+  assert.ok(CLIENT.includes("width: (drawingZoom * 100) + '%'"), '宽度必须按倍率给')
+  assert.ok(CLIENT.includes(": { height: (drawingZoom * 100) + '%' }"), '单图高度同步撑开')
+  assert.ok(!/scale\(\$\{drawingZoom/.test(CLIENT), '不能再用 transform: scale 拉伸')
+  assert.ok(!CLIENT.includes('translate(${drawingView'), '旧的 transform 平移实现应彻底移除')
+  assert.ok(CLIENT.includes("alignItems: drawingZoom > 1 ? 'flex-start' : 'center'"),
+    '放大后从左上起排，否则 flex 居中会让左/上边缘滚不到')
+  assert.ok(CLIENT.includes('React.useLayoutEffect'), '滚动校正要在布局阶段做，否则会闪一帧')
+  // 上限要够：A0 图纸适应窗口后是 1:35，八倍根本看不清标注
+  assert.ok(/DRAWING_MAX_ZOOM = (\d+)/.test(CLIENT))
+  assert.ok(Number(CLIENT.match(/DRAWING_MAX_ZOOM = (\d+)/)[1]) >= 16, '上限至少 16 倍')
+  // PDF 是位图，光放大布局没用，宿主渲染倍率必须跟得上
+  const PY = fs.readFileSync(path.join(ROOT, 'host', 'preview_render.py'), 'utf8')
+  const scale = Number((PY.match(/PDF_RENDER_SCALE = (\d+)/) || [])[1])
+  assert.ok(scale >= 4, `PDF 渲染倍率 ${scale} 太低，放大就是马赛克`)
+  const PREVIEW_JS = fs.readFileSync(path.join(ROOT, 'host', 'preview.js'), 'utf8')
+  assert.ok(PREVIEW_JS.includes('PDF_SCALE_TAG'), '缓存名要带倍率标记，调了倍率老缓存才会失效')
+  assert.ok(PREVIEW_JS.includes("'.pdf.' + PDF_SCALE_TAG + '.json'"), '缓存文件名要真的用上这个标记')
 })

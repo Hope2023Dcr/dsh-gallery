@@ -24,7 +24,12 @@ import time
 # 单次最多渲这么多页：再多的 PDF 也不是「看一眼」的场景，
 # 全量转 PNG 会把响应体和内存一起拖垮。
 MAX_PDF_PAGES = 12
-PDF_RENDER_SCALE = 2
+# PDF 是位图预览，倍率直接决定放大后能不能看清。
+# scale 2 时 A3 只有 2382px 宽，缩到面板里显示已经是 3 倍下采样，
+# 再放大就成马赛克（老板实测「放大的仍是缩略图」）。
+# 提到 4：A3 出 4764px 宽，放大到 6 倍仍然是 1:1，够看标注；单页 PNG 约 1~3 MB。
+# 改这里必须同步 preview.js 的 PDF_SCALE_TAG，否则老缓存会继续命中。
+PDF_RENDER_SCALE = 4
 
 
 def render_cad(src: str, dst: str) -> int:

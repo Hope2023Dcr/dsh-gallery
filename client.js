@@ -874,8 +874,12 @@ async function encodeMaskPngBytes(imageData, width, height) {
     /** 查看器缩放上限与单次滚轮步进。 */
     const MAX_ZOOM = 8
     const ZOOM_STEP = 0.35
-    /** 图纸 / PDF 浮层的缩放上限。图纸线条密，给到 8 倍够看细节又不至于一滚就飞出去。 */
-    const DRAWING_MAX_ZOOM = 8
+    /**
+     * 图纸 / PDF 浮层的缩放上限。
+     * 一张 A0 结构图展开宽度三米多，适应窗口时是 1:35 左右，2.5mm 的标注只有零点几像素；
+     * 想看清必须放到 15~20 倍。给到 20，再大一张图要铺满十几个屏幕，反而不好找位置。
+     */
+    const DRAWING_MAX_ZOOM = 20
     /** 自动刷新间隔（毫秒）。 */
     const AUTO_REFRESH_MS = 15000
     /** 文本预览最大字符数。 */
@@ -3399,10 +3403,11 @@ async function encodeMaskPngBytes(imageData, width, height) {
   display: flex; align-items: center; justify-content: center;
   overflow: auto; background: #101319;
 }
-/* 缩放层：transform 挂在这一层，img 本身的盒尺寸不动 —— 拖动/缩放才有稳定的坐标系。
-   will-change 只在放大时由内联样式给：100% 常驻会让 SVG 文字被当成位图合成，反而不够锐。 */
+/* 缩放层：宽度/高度由内联样式按倍率给（放大即重新布局，矢量永远清晰）。
+   宽度是百分比，作为 flex 子项要 flex:0 0 auto 才能按百分比撑开 */
 .dg-drawingStage {
-  width: 100%; display: flex; flex-direction: column;
+  flex: 0 0 auto;
+  display: flex; flex-direction: column;
   align-items: center; justify-content: center;
 }
 /* 拖动的是视图，不是图片文件；不掐掉原生 drag 会干扰双击复位 */
@@ -11379,43 +11384,64 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        */
       const [drawingPreview, setDrawingPreview] = React.useState(null)
       /**
-       * 图纸浮层的视图状态（2026-12-03 加）：缩放 + 平移。
+       * 图纸浮层的视图状态（2026-12-03）：缩放。
        *
-       * 语义和图片查看器完全一致 —— 滚轮以光标为不动点缩放，放大后左键拖动平移，双击复位。
-       * 刻意不复用查看器那份 state：两个浮层是独立通路，共用一份会让关掉其中一个
-       * 顺手把另一个的缩放也清掉。
+       * 关键决定：**放大改的是内容的布局尺寸，不是 CSS transform。**
+       * transform 相当于让浏览器把已经光栅化好的结果拉大，倍数一高线条就成块；
+       * 按新尺寸重新布局，SVG 会按新宽度重新绘制 —— 放到 20 倍还是矢量那么锐。
+       * 代价是放大后要靠滚动来看，所以平移用 scrollLeft/scrollTop，拖动也改成拖滚动。
        */
-      const [drawingView, setDrawingView] = React.useState({ zoom: 1, x: 0, y: 0 })
+      const [drawingZoom, setDrawingZoom] = React.useState(1)
       const [drawingDragging, setDrawingDragging] = React.useState(false)
-      // 视图镜像：滚轮走原生监听，连续滚动时 setState 还没落地就得读到最新倍率。
-      // 渲染体每帧回写一次，按钮/拖动的改动也会同步进来。
-      const drawingViewRef = React.useRef({ zoom: 1, x: 0, y: 0 })
-      drawingViewRef.current = drawingView
+      const drawingZoomRef = React.useRef(1)
+      /**
+       * 待应用的缩放锚点 { ux, uy, ax, ay }：
+       * 内容坐标（缩放前的内容像素 / 当前倍率）+ 光标在容器里的位置。
+       * 尺寸要等 React 提交后才变，所以先记下来、量完再换算成滚动位置。
+       */
+      const drawingAnchorRef = React.useRef(null)
       const drawingBodyRef = React.useRef(null)
       const drawingDragRef = React.useRef(null)
       const resetDrawingView = React.useCallback(() => {
-        drawingViewRef.current = { zoom: 1, x: 0, y: 0 }
-        setDrawingView({ zoom: 1, x: 0, y: 0 })
+        drawingZoomRef.current = 1
+        drawingAnchorRef.current = null
+        setDrawingZoom(1)
+        const node = drawingBodyRef.current
+        if (node !== null) {
+          node.scrollLeft = 0
+          node.scrollTop = 0
+        }
       }, [])
       /**
-       * 缩到指定倍率，并让容器内 (ax, ay) 这个点在缩放前后停在同一屏幕位置。
-       * 平移量在这里一次算完后分别 set —— 绝不写进 setState 的 updater：
-       * 严格模式会把 updater 跑两遍，平移就偏了（图片查看器踩过，实测漂移约 15px）。
+       * 缩到指定倍率，并让容器内 (ax, ay) 这个点在缩放前后停在原处。
+       * 这里只记锚点、不直接改滚动位置 —— 此刻 DOM 还是旧尺寸，量出来的滚动量是错的。
        */
       const zoomDrawingTo = React.useCallback((target, ax, ay) => {
-        const cur = drawingViewRef.current
+        const cur = drawingZoomRef.current
         const zoom = Math.min(DRAWING_MAX_ZOOM, Math.max(1, target))
-        if (Math.abs(zoom - cur.zoom) < 1e-4) return
-        let nx = 0
-        let ny = 0
-        if (zoom !== 1) {
-          const ratio = zoom / cur.zoom
-          nx = ax - ratio * (ax - cur.x)
-          ny = ay - ratio * (ay - cur.y)
+        if (Math.abs(zoom - cur) < 1e-3) return
+        const node = drawingBodyRef.current
+        if (node !== null) {
+          drawingAnchorRef.current = {
+            ux: (node.scrollLeft + ax) / cur,
+            uy: (node.scrollTop + ay) / cur,
+            ax,
+            ay,
+          }
         }
-        drawingViewRef.current = { zoom, x: nx, y: ny }
-        setDrawingView({ zoom, x: nx, y: ny })
+        drawingZoomRef.current = zoom
+        setDrawingZoom(zoom)
       }, [])
+      // 尺寸已更新、尚未绘制时校正滚动位置，否则会看到一帧跳动。
+      // 不能塞进 setState 的 updater：那里面读不到也改不了真实 DOM。
+      React.useLayoutEffect(() => {
+        const node = drawingBodyRef.current
+        const anchor = drawingAnchorRef.current
+        if (node === null || anchor === null) return
+        drawingAnchorRef.current = null
+        node.scrollLeft = anchor.ux * drawingZoom - anchor.ax
+        node.scrollTop = anchor.uy * drawingZoom - anchor.ay
+      }, [drawingZoom])
       // 一个预览可能有多张图（PDF 多页），所以按数组记 Blob URL，关闭时逐个释放。
       const drawingUrlRef = React.useRef([])
       const closeDrawingPreview = React.useCallback(() => {
@@ -11494,16 +11520,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const node = drawingBodyRef.current
         if (node === null || drawingPreview === null || drawingPreview.status !== 'ready') return undefined
         const onWheel = (event) => {
-          const cur = drawingViewRef.current
+          const cur = drawingZoomRef.current
           const multiPage = drawingPreview.mode === 'pdf' && (drawingPreview.urls || []).length > 1
-          if (multiPage && cur.zoom === 1) return
+          if (multiPage && cur === 1) return
           event.preventDefault()
           const factor = event.deltaY > 0 ? 1 / 1.18 : 1.18
           const rect = node.getBoundingClientRect()
-          // 减去滚动量：100% 时多页 PDF 可能已经滚到第二页，锚点要落在内容上
-          const ax = event.clientX - rect.left + node.scrollLeft
-          const ay = event.clientY - rect.top + node.scrollTop
-          zoomDrawingTo(cur.zoom * factor, ax, ay)
+          // 传光标在容器内的位置，滚动量由 zoomDrawingTo 内部并进去
+          zoomDrawingTo(cur * factor, event.clientX - rect.left, event.clientY - rect.top)
         }
         node.addEventListener('wheel', onWheel, { passive: false })
         return () => node.removeEventListener('wheel', onWheel)
@@ -13971,18 +13995,20 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       // 查看器作为覆盖层叠在网格上：网格保持挂载，滚动位置不丢
       // 用 viewer.list（打开时记录的快照），不用全局 items：
       // 分组视图下卡片来自组内文件，与当前页的扁平 items 不是同一个集合。
-      /** 图纸浮层拖动平移：只在放大后生效，左键拖动（100% 时留给滚动条和点击）。 */
+      /** 图纸浮层拖动平移：只在放大后生效，左键拖动（100% 时留给点击）。 */
       const onDrawingPointerDown = (event) => {
-        if (drawingViewRef.current.zoom <= 1) return
+        if (drawingZoomRef.current <= 1) return
         if (event.button !== 0) return
         // 只掐冒泡，不 preventDefault：取消 pointerdown 有可能连带吞掉 dblclick，
         // 而放大态还要靠双击复位。原生图片拖拽已用 -webkit-user-drag:none 关掉。
         event.stopPropagation()
+        const node = drawingBodyRef.current
+        if (node === null) return
         drawingDragRef.current = {
           x: event.clientX,
           y: event.clientY,
-          ox: drawingViewRef.current.x,
-          oy: drawingViewRef.current.y,
+          sx: node.scrollLeft,
+          sy: node.scrollTop,
         }
         try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
         setDrawingDragging(true)
@@ -13990,13 +14016,11 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const onDrawingPointerMove = (event) => {
         const drag = drawingDragRef.current
         if (drag === null) return
-        const next = {
-          zoom: drawingViewRef.current.zoom,
-          x: drag.ox + (event.clientX - drag.x),
-          y: drag.oy + (event.clientY - drag.y),
-        }
-        drawingViewRef.current = next
-        setDrawingView(next)
+        const node = drawingBodyRef.current
+        if (node === null) return
+        // 拖动就是在拖滚动条：内容比容器大多少就滚多少，边界由浏览器管
+        node.scrollLeft = drag.sx - (event.clientX - drag.x)
+        node.scrollTop = drag.sy - (event.clientY - drag.y)
       }
       const endDrawingDrag = () => {
         if (drawingDragRef.current === null) return
@@ -14007,17 +14031,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const onDrawingDoubleClick = (event) => {
         const node = drawingBodyRef.current
         if (node === null) return
-        if (drawingViewRef.current.zoom > 1) { resetDrawingView(); return }
+        if (drawingZoomRef.current > 1) { resetDrawingView(); return }
         const rect = node.getBoundingClientRect()
         zoomDrawingTo(2, event.clientX - rect.left, event.clientY - rect.top)
       }
       /** 头部 ± 按钮：以可视区中心为锚点缩放，比按光标稳，按钮本来就不在图上。 */
       const stepDrawingZoom = (direction) => {
         const node = drawingBodyRef.current
-        const cur = drawingViewRef.current
         const ax = node === null ? 0 : node.clientWidth / 2
         const ay = node === null ? 0 : node.clientHeight / 2
-        zoomDrawingTo(cur.zoom * (direction > 0 ? 1.25 : 1 / 1.25), ax, ay)
+        zoomDrawingTo(drawingZoomRef.current * (direction > 0 ? 1.5 : 1 / 1.5), ax, ay)
       }
 
       const drawingLayer = drawingPreview === null
@@ -14039,7 +14062,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         key: 'out',
                         title: t('drawingZoomOut'),
                         'aria-label': t('drawingZoomOut'),
-                        disabled: drawingView.zoom <= 1,
+                        disabled: drawingZoom <= 1,
                         onClick: () => stepDrawingZoom(-1),
                       }, '−'),
                       h('button', {
@@ -14047,16 +14070,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         className: 'dg-btn dg-drawingZoomVal',
                         key: 'val',
                         title: t('drawingZoomReset'),
-                        'data-gallery-drawing-zoom': drawingView.zoom,
+                        'data-gallery-drawing-zoom': drawingZoom,
                         onClick: resetDrawingView,
-                      }, Math.round(drawingView.zoom * 100) + '%'),
+                      }, Math.round(drawingZoom * 100) + '%'),
                       h('button', {
                         type: 'button',
                         className: 'dg-btn',
                         key: 'in',
                         title: t('drawingZoomIn'),
                         'aria-label': t('drawingZoomIn'),
-                        disabled: drawingView.zoom >= DRAWING_MAX_ZOOM,
+                        disabled: drawingZoom >= DRAWING_MAX_ZOOM,
                         onClick: () => stepDrawingZoom(1),
                       }, '+'),
                     ])
@@ -14083,11 +14106,15 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 className: 'dg-drawingBody',
                 key: 'body',
                 ref: drawingBodyRef,
-                'data-gallery-drawing-zoom': drawingView.zoom,
+                'data-gallery-drawing-zoom': drawingZoom,
                 style: {
-                  // 放大后由平移接管，不能再让滚动条抢方向
-                  overflow: drawingView.zoom > 1 ? 'hidden' : 'auto',
-                  cursor: drawingView.zoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default',
+                  // 始终可滚：放大是靠内容尺寸变大实现的，滚动就是平移
+                  overflow: 'auto',
+                  // 100% 时居中好看；放大后必须从左上角起排，否则 flex 居中会让
+                  // 图的左/上边缘滚不到（经典 flex + overflow 塌陷）。
+                  alignItems: drawingZoom > 1 ? 'flex-start' : 'center',
+                  justifyContent: drawingZoom > 1 ? 'flex-start' : 'center',
+                  cursor: drawingZoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default',
                   touchAction: 'none',
                 },
                 onPointerDown: drawingPreview.status === 'ready' ? onDrawingPointerDown : undefined,
@@ -14102,13 +14129,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       className: 'dg-drawingStage',
                       key: 'stage',
                       style: {
-                        transform: `translate(${drawingView.x}px, ${drawingView.y}px) scale(${drawingView.zoom})`,
-                        transformOrigin: '0 0',
-                        // 只在真正放大时才提层，避免 100% 下 SVG 文字被位图化
-                        willChange: drawingView.zoom > 1 ? 'transform' : 'auto',
-                        // 单图要撑满高度才能按「适应窗口」显示；PDF 页面栈要比自然高度，
-                        // 否则第二页之后会被 100% 高度裁掉、滚不到。
-                        ...(drawingPreview.mode === 'pdf' ? { minHeight: '100%' } : { height: '100%' }),
+                        // 放大 = 把布局尺寸按倍率胀大，浏览器按新尺寸重新绘制矢量内容。
+                        // 不用 transform：那是把光栅化结果拉大，倍数一高线条就成块。
+                        width: (drawingZoom * 100) + '%',
+                        // 单图按比例同时撑高，才能整幅「适应窗口」；PDF 页面栈高度交给内容，
+                        // 否则每页被按比例拉高会和页面自身宽高比打架。
+                        ...(drawingPreview.mode === 'pdf'
+                          ? { height: 'auto' }
+                          : { height: (drawingZoom * 100) + '%' }),
                       },
                     },
                       drawingPreview.mode === 'pdf'
