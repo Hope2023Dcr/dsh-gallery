@@ -16,8 +16,10 @@
  *   不再每次重开面板都付一遍 7 秒的解压费。
  */
 
-import { promises as fsp } from 'node:fs'
+import { promises as fsp, statSync, openSync, readSync, closeSync } from 'node:fs'
 import path from 'node:path'
+import { AUDIO_EXTS, MACHINE_FILE_EXTS, VIDEO_EXTS, VIEW_IMAGE_EXTS } from './constants.js'
+import { measureImage } from './fsutil.js'
 
 /**
  * 单个会话日志的解析缓存：logPath → { key, entry }。
@@ -46,7 +48,8 @@ let indexRootsKey = ''
  *   行为与旧版逐字一致，不会往测试环境写文件。
  * - 缓存文件绝不放扫描根内，否则下次刷新会把它自己扫成资产。
  */
-const DISK_CACHE_VERSION = 1
+// 2026-12-03 v2/v3：entry 新增 outsideProduced（v3 放宽证据尺与会话视图对齐），旧缓存必须重建
+const DISK_CACHE_VERSION = 3
 
 /** 缓存文件路径：设置文件同目录（DSH_HOME 下）。 */
 export function sessionIndexCacheFileFor(settingsFile) {
@@ -71,6 +74,8 @@ function packEntry(entry) {
     parentSession: entry.parentSession,
     files: entry.files instanceof Map ? [...entry.files] : [],
     dirs: entry.dirs instanceof Set ? [...entry.dirs] : [],
+    // 2026-12-03：产出根外明确产出也进盘缓存（纯对象数组，可直接 JSON 化）
+    outsideProduced: Array.isArray(entry.outsideProduced) ? entry.outsideProduced : [],
     maxMtime: entry.maxMtime,
     logMtime: entry.logMtime,
   }
@@ -98,6 +103,9 @@ function unpackEntry(raw) {
     dirs: new Set(raw.dirs.filter((d) => typeof d === 'string')),
     maxMtime: Number(raw.maxMtime) || 0,
     logMtime: Number(raw.logMtime) || 0,
+    outsideProduced: Array.isArray(raw.outsideProduced)
+      ? raw.outsideProduced.filter((d) => d !== null && typeof d === 'object')
+      : [],
   }
 }
 
@@ -282,6 +290,51 @@ function extractSessionMeta(logText) {
  * @param deps - 依赖注入 { readSessionLogText, extractAssetInfo }。
  * @returns Map<sessionId, { sessionId, title, createdAt, cwd, parentSession, files: Map<abs, category>, maxMtime }>
  */
+/**
+ * 2026-12-03：产出根外「明确产出」的条目描述（与 scan.js 的 describeOutsideAsset 同构）。
+ * 只认 presented / written 日志证据（bash 弱证据不收）—— 产出跟对话走，不跟目录走。
+ */
+function describeOutsideProduced(abs, meta = {}) {
+  if (typeof abs !== 'string' || abs === '') return null
+  let st
+  try { st = statSync(abs) } catch { return null }
+  if (!st.isFile() || st.size <= 0) return null
+  const ext = path.extname(abs).toLowerCase()
+  if (ext === '') return null
+  if (MACHINE_FILE_EXTS.has(ext)) return null
+  const presentedAt = Number(meta.presentedAt) || 0
+  if (presentedAt === 0 && Number(meta.sessionStartMs) > 0 && st.mtimeMs < meta.sessionStartMs) return null
+  let width = null
+  let height = null
+  if (VIEW_IMAGE_EXTS.has(ext)) {
+    let fd = null
+    try {
+      fd = openSync(abs, 'r')
+      const head = Buffer.alloc(Math.min(65536, st.size))
+      readSync(fd, head, 0, head.length, 0)
+      const measured = measureImage(head, ext)
+      width = measured?.width ?? null
+      height = measured?.height ?? null
+    } catch { /* 读不到尺寸就留 null */ }
+    finally { if (fd !== null) { try { closeSync(fd) } catch {} } }
+  }
+  return {
+    absPath: abs,
+    relPath: '@@delivery@@' + encodeURIComponent(abs),
+    name: path.basename(abs),
+    extension: ext,
+    mediaType: VIDEO_EXTS.includes(ext) ? 'video' : AUDIO_EXTS.includes(ext) ? 'audio' : VIEW_IMAGE_EXTS.has(ext) ? 'image' : 'file',
+    size: st.size,
+    mtime: st.mtimeMs,
+    presentedAt,
+    description: '',
+    deliveryAbs: abs,
+    category: typeof meta.category === 'string' ? meta.category : 'intermediate',
+    origin: 'produced',
+    outsideRoot: true,
+  }
+}
+
 export async function buildSessionIndex(sessionsDir, opts, deps) {
   const { readSessionLogText, extractAssetInfo } = deps
   // 只有生产链路（scan.js）传 cacheFile；测试直调不传 → 行为与旧版完全一致。
@@ -338,12 +391,29 @@ export async function buildSessionIndex(sessionsDir, opts, deps) {
       // 所以它只在「没有任何更具体的归属」时才生效（实测「新项目调研」缺的 5 张就在根层）。
       const dirs = new Set()
       let maxMtime = meta.createdAt
+      // 2026-12-03 需求对齐：产出根外的明确产出记进索引，全局分组据此并入对话组。
+      const outsideProduced = []
       for (const [abs, info] of assets) {
         let ownerRoot = null
         for (const r of opts.roots) {
           if (isInsidePath(r, abs)) { ownerRoot = r; break }
         }
-        if (ownerRoot === null) continue
+        if (ownerRoot === null) {
+          // 与会话视图同一把尺（2026-12-03 需求对齐）：presented / written 是硬证据；
+          // viewed（agent 读过）/ bash 提及 + 会话期间新出现也算产出（会话视图同款规则）。
+          // 老板自己的文件日志零提及、四证据全 false，不会混入（WeightMap 场景已锚定）。
+          const hasEvidence = info.presented === true || info.written === true
+            || info.viewed === true || info.bashMentioned === true
+          if (hasEvidence) {
+            const rec = describeOutsideProduced(abs, {
+              sessionStartMs: meta.createdAt,
+              presentedAt: info.presented === true ? (info.lastMs || 0) : 0,
+              category: info.presented === true ? 'final' : 'intermediate',
+            })
+            if (rec !== null) outsideProduced.push(rec)
+          }
+          continue
+        }
         files.set(abs, info.category)
         const relDir = path.relative(ownerRoot, path.dirname(path.resolve(abs)))
           .split(path.sep).join('/')
@@ -374,6 +444,8 @@ export async function buildSessionIndex(sessionsDir, opts, deps) {
         files,
         dirs,
         maxMtime,
+        // 2026-12-03：产出根外的明确产出清单（全局分组并入对话组用）
+        outsideProduced,
         logMtime: d.logMtime,
       }
       index.set(d.sessionId, entry)

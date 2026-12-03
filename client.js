@@ -22,6 +22,15 @@ const ROUTE = '/api/dsh-gallery'
 /** 音视频直链（GET，支持 Range）——给 <video>/<audio> 用。 */
 const MEDIA_ROUTE = '/api/dsh-gallery/media'
 
+/**
+ * 2026-12-03 老板拍板：资产台给人看，不给电脑看的文件留位。
+ * 交付 / 引用分区（产出根外）不走 host 扩展名白名单，这里按黑名单再挡一道：
+ * 代码 / 脚本 / 二进制 / 模型权重 / 各类锁文件与临时文件一律不进面板。
+ */
+const DG_MACHINE_FILE_RE = /\.(json|jsonl|ndjson|py|pyd|pyc|ipynb|js|mjs|cjs|ts|tsx|jsx|ps1|psm1|sh|bash|zsh|bat|cmd|vbs|sql|lua|rb|pl|php|lsp|log|exe|dll|so|dylib|bin|obj|lib|pdb|class|jar|wasm|node|o|bak|tmp|dwl|dwl2|skb|sample|lock|save|pyw|chm|onnx|safetensors|ckpt|pt|pth|gguf|gitignore|gitattributes|editorconfig|env|yaml|yml|xml|toml|ini|cfg|conf|config|plist|properties|reg|inf|dat|nupkg|packlist|gitmodules|babelrc|eslintrc|prettierrc)$/
+/** 文本类扩展名：卡片显示内容片段，点击打开文本浮层（2026-12-03）。 */
+const DG_TEXT_PREVIEW_EXTS = new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', '.html', '.htm', '.scr', '.lsp', '.bas'])
+
 /** 图片扩展名（缩略图/查看器/原图模式共用）。 */
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']
 
@@ -30,6 +39,35 @@ const VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.ogv']
 
 /** 音频扩展名。 */
 const AUDIO_EXTS = ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.opus', '.wma']
+
+/**
+ * 文件卡名称的「格式分类」（2026-12-03，老板第二轮反馈）。
+ *
+ * 只管**非图片**的文件卡：图片卡的预览本身就是识别锚点，名称不需要额外强调。
+ * 文件卡的预览是白纸黑字，名称若也一行裸字，翻卡片时名字会淹没在正文里。
+ *
+ * 只用于配色，不参与筛选/统计；未列出的扩展名归 other。
+ */
+const DG_FTYPE_BY_EXT = new Map([
+  ['.md', 'doc'], ['.markdown', 'doc'], ['.txt', 'doc'], ['.rtf', 'doc'],
+  ['.doc', 'doc'], ['.docx', 'doc'],
+  // 纯文本的脚本（AutoCAD .scr、AutoLISP .lsp、Basic .bas）按文档处理：
+  // 它们能走文本预览，名称也用文档蓝，比归到「其他灰」更好认。
+  ['.scr', 'doc'], ['.lsp', 'doc'], ['.bas', 'doc'],
+  ['.csv', 'sheet'], ['.tsv', 'sheet'], ['.xls', 'sheet'], ['.xlsx', 'sheet'],
+  ['.pdf', 'pdf'],
+  ['.dxf', 'drawing'], ['.dwg', 'drawing'], ['.skp', 'drawing'],
+])
+
+/** 由扩展名得到格式分类键（doc/sheet/pdf/drawing/video/audio/other）。 */
+function ftypeOfExt(ext) {
+  const e = String(ext ?? '').toLowerCase()
+  const dotted = e === '' ? '' : (e.startsWith('.') ? e : '.' + e)
+  if (DG_FTYPE_BY_EXT.has(dotted)) return DG_FTYPE_BY_EXT.get(dotted)
+  if (VIDEO_EXTS.includes(dotted)) return 'video'
+  if (AUDIO_EXTS.includes(dotted)) return 'audio'
+  return 'other'
+}
 
 /**
  * 框选批注的坐标契约（v0.14.0）—— Host 与 Client 的唯一真源。
@@ -874,8 +912,22 @@ async function encodeMaskPngBytes(imageData, width, height) {
     /** 查看器缩放上限与单次滚轮步进。 */
     const MAX_ZOOM = 8
     const ZOOM_STEP = 0.35
-    /** 自动刷新间隔（毫秒）。 */
-    const AUTO_REFRESH_MS = 15000
+    /**
+     * 图纸 / PDF 浮层的缩放上限。
+     * 一张 A0 结构图展开宽度三米多，适应窗口时是 1:35 左右，2.5mm 的标注只有零点几像素；
+     * 想看清必须放到 15~20 倍。给到 20，再大一张图要铺满十几个屏幕，反而不好找位置。
+     */
+    const DRAWING_MAX_ZOOM = 20
+    /**
+     * 兜底自动刷新间隔（毫秒）。
+     *
+     * 2026-12-03：15s → 60s。主路径一直是「产出触发」：每秒问一次版本号、
+     * 变了才重取，不扫盘。这条只是 fs.watch 漏报时的保险（网络盘、同步盘、
+     * 虚拟文件系统可能不报事件）。既然现在「对话即根」的目录也挂上了监听，
+     * 保险就没必要每 15 秒把整个列表重扫一遍 —— 那在大会话上要重解一次
+     * 会话日志，还容易让列表跳位置。放宽到 60 秒，真出事一分钟内也能自愈。
+     */
+    const AUTO_REFRESH_MS = 60000
     /** 文本预览最大字符数。 */
     const MAX_TEXT_CHARS = 200000
     const NS = 'dshGallery'
@@ -907,10 +959,24 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: '当前对话',
       scopeGlobalHint: '按对话分组的全部产出',
       scopeSessionHint: '仅本对话产出过的文件',
-      // v1.6.8：对话交付（present 到产出根外的文件，只读引用）
-      deliveredSection: '对话交付',
-      deliveredBadge: '引用',
-      deliveredHint: '助手在对话里交付的文件，不在产出目录内；只读，不提供删除或移动',
+      // 2026-12-02：产出根外、但属于本对话的「本次产出」与「引用资料」分开
+      deliveredSection: '本次产出',
+      deliveredBadge: '产出',
+      deliveredHint: '本对话新生成或交付的文件；即使不在固定产出目录内，也照样纳入资产台',
+      referencedSection: '引用资料',
+      referencedBadge: '引用',
+      referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与本次产出分开',
+      drawingPreviewLoading: '正在生成图纸预览…',
+      drawingPreviewFailed: '这张图纸暂时无法预览',
+      drawingZoomIn: '放大',
+      drawingZoomOut: '缩小',
+      drawingZoomReset: '恢复到 100%',
+      drawingZoomTip: '滚轮缩放 · 拖动平移 · 双击复位',
+      docPreviewHint: '点击预览',
+      fileTypeHint: '文件格式',
+      docPreviewLoading: '正在打开…',
+      docPreviewPages: '显示 {shown} / {total} 页',
+      textPreviewFailed: '无法读取这个文件的内容',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
       inheritedDeleteWarn: '此文件继承自主线，删除将从源对话资产同步删除',
@@ -1142,7 +1208,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideSelected: '隐藏所选',
       batchHideHint: '把选中的全部文件从列表隐藏（不动文件，可在设置里恢复）',
       ctxUnhide: '取消隐藏',
-      ctxReveal: '打开所在文件夹',
+      ctxReveal: '打开文件所在位置',
       ctxCopy: '写进输入框',
       ctxDelete: '删除文件',
       ctxDeleteSelected: '删除选中的 {n} 个文件',
@@ -1445,9 +1511,22 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: 'This chat',
       scopeGlobalHint: 'All outputs, grouped by conversation',
       scopeSessionHint: 'Only files produced in this chat',
-      deliveredSection: 'Shared in chat',
-      deliveredBadge: 'Reference',
-      deliveredHint: 'File shared by the assistant in this chat, outside the output folders; read-only',
+      deliveredSection: 'Outputs in chat',
+      deliveredBadge: 'Output',
+      deliveredHint: 'New or delivered files from this chat, even outside the configured output folders',
+      referencedBadge: 'Reference',
+      referencedHint: 'Files the agent only viewed in this chat, with no write evidence',
+      drawingPreviewLoading: 'Generating drawing preview…',
+      drawingPreviewFailed: 'Preview is not available for this drawing',
+      drawingZoomIn: 'Zoom in',
+      drawingZoomOut: 'Zoom out',
+      drawingZoomReset: 'Reset to 100%',
+      drawingZoomTip: 'Scroll to zoom · drag to pan · double-click to reset',
+      docPreviewHint: 'Click to preview',
+      fileTypeHint: 'File type',
+      docPreviewLoading: 'Opening…',
+      docPreviewPages: 'Showing {shown} of {total} pages',
+      textPreviewFailed: 'Unable to read this file',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
       inheritedDeleteWarn: 'Inherited from the parent chat — deleting it will also remove it from the source chat’s assets',
@@ -1677,7 +1756,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideSelected: 'Hide selected',
       batchHideHint: 'Hide every selected file from the list (files untouched; restore in settings)',
       ctxUnhide: 'Unhide',
-      ctxReveal: 'Open containing folder',
+      ctxReveal: 'Open file location',
       ctxCopy: 'Write into chat input',
       ctxDelete: 'Delete file',
       ctxDeleteSelected: 'Delete {n} selected files',
@@ -2976,8 +3055,101 @@ async function encodeMaskPngBytes(imageData, width, height) {
   line-height: 1.5;
 }
 .dg-placeholder code { color: var(--dsw-alias-label-primary); word-break: break-all; }
+/* 2026-12-03：图纸 / PDF 卡的类型占位。这三个格式不是图片，<img> 永远加载不出来，
+   与其留一块空白，不如直接告诉老板「这是什么、点了能看」。 */
+.dg-docThumb {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; width: 100%; height: 100%;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+}
+.dg-docExt { font-size: 18px; font-weight: 600; letter-spacing: .08em; opacity: .62; }
+.dg-docHint { font-size: 11px; opacity: .55; }
+/* 2026-12-03：文档 / 文本卡片真预览 —— PDF 首页 PNG、图纸 SVG、文本前几行。 */
+.dg-docPreviewImg { width: 100%; height: 100%; object-fit: contain; background: var(--dsw-alias-bg-layer-2); user-select: none; -webkit-user-drag: none; }
+.dg-textThumb {
+  padding: 10px 12px; width: 100%; height: 100%; box-sizing: border-box; overflow: hidden;
+  font-size: 11px; line-height: 1.55; text-align: left; white-space: pre-wrap; word-break: break-all;
+  font-family: ui-monospace, Consolas, 'Microsoft YaHei', monospace;
+  color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2);
+}
+.dg-drawingText {
+  margin: 0; padding: 24px 30px; max-width: 1000px; line-height: 1.65;
+  white-space: pre-wrap; word-break: break-all;
+  font-family: ui-monospace, Consolas, 'Microsoft YaHei', monospace;
+}
 .dg-meta { padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .dg-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 2026-12-03：文件卡（非图片）的名称加一条淡底标签。
+   图片卡不动 —— 它的预览本身就是识别锚点；
+   文件卡的预览是白纸黑字，名称再用裸字就淹没在正文里，得给它一层底色和格式色。
+   只加在 .dg-name--file 上，默认 .dg-name 一个字节没变。 */
+.dg-name--file {
+  align-self: flex-start;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  /* 格式色 62% + 正文色：亮色主题自动压深、暗色主题自动提亮，不用写两套 */
+  color: color-mix(in srgb, var(--dg-ftype, #7b8494) 62%, var(--dsw-alias-label-primary, currentColor));
+  background: color-mix(in srgb, var(--dg-ftype, #7b8494) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #7b8494) 18%, transparent);
+}
+/* 格式配色：只改 --dg-ftype 一个变量，底色/文字自动跟着走 */
+.dg-name--file[data-gallery-ftype="doc"]     { --dg-ftype: #4c8dff; }
+.dg-name--file[data-gallery-ftype="sheet"]   { --dg-ftype: #12a594; }
+.dg-name--file[data-gallery-ftype="pdf"]     { --dg-ftype: #e0544e; }
+.dg-name--file[data-gallery-ftype="drawing"] { --dg-ftype: #e08a2e; }
+.dg-name--file[data-gallery-ftype="video"]   { --dg-ftype: #8b5cf6; }
+.dg-name--file[data-gallery-ftype="audio"]   { --dg-ftype: #c25bd0; }
+.dg-name--file[data-gallery-ftype="other"]   { --dg-ftype: #7b8494; }
+
+/* ===== 2026-12-03：文件卡统一成「预览 + 类型 + 快捷按钮」 =====
+   老板实测：文件视图一半是带预览的新卡、一半是只有「类型 + 两个按钮」的老卡，
+   全局资产更是全老卡。这里让文件卡复用同一套预览卡，并保留老卡的三个按钮。
+   格式色变量改成「谁带 data-gallery-ftype 谁就定义」——徽标与名称是兄弟节点，
+   不能只挂在名称上，否则徽标拿不到颜色。 */
+[data-gallery-ftype="doc"]     { --dg-ftype: #4c8dff; }
+[data-gallery-ftype="sheet"]   { --dg-ftype: #12a594; }
+[data-gallery-ftype="pdf"]     { --dg-ftype: #e0544e; }
+[data-gallery-ftype="drawing"] { --dg-ftype: #e08a2e; }
+[data-gallery-ftype="image"]   { --dg-ftype: #3fa45b; }
+[data-gallery-ftype="video"]   { --dg-ftype: #8b5cf6; }
+[data-gallery-ftype="audio"]   { --dg-ftype: #c25bd0; }
+[data-gallery-ftype="other"]   { --dg-ftype: #7b8494; }
+
+/* 文件预览不必是正方形：4:3 够放一段正文，卡片整体也不会太高 */
+.dg-thumb--file { aspect-ratio: 4 / 3; }
+.dg-card[data-gallery-filecard="1"] { cursor: pointer; }
+/* 文件卡的名称行：类型徽标 + 淡底名称，徽标固定不压缩，名称负责省略 */
+.dg-nameRow { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.dg-nameRow .dg-name--file { flex: 0 1 auto; min-width: 0; }
+.dg-ftBadge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  line-height: 1.5;
+  font-family: ui-monospace, Consolas, 'Microsoft YaHei', monospace;
+  color: color-mix(in srgb, var(--dg-ftype, #7b8494) 58%, var(--dsw-alias-label-secondary, currentColor));
+  background: color-mix(in srgb, var(--dg-ftype, #7b8494) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #7b8494) 24%, transparent);
+}
+/* 三个快捷按钮：紧凑排版，窄卡自动换行，绝不溢出 */
+.dg-fileActions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+.dg-fileActions .dg-fcBtn { flex: 1 1 0; min-width: 0; height: 26px; padding: 0 6px; font-size: 11px; border-radius: 6px; }
+.dg-fileActions .dg-fcBtnIcon { min-width: 28px; padding: 0 6px; }
+/* 体积 / 时间 + 「打开位置」同一行：图标靠右，正文不吃宽度 */
+.dg-dimRow { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.dg-dimRow .dg-dim { flex: 1 1 auto; min-width: 0; }
+.dg-dimRow .dg-fcBtnIcon { flex: 0 0 auto; height: 20px; min-width: 22px; padding: 0 4px; font-size: 11px; line-height: 1; border-radius: 5px; }
+/* 阶段角标压在预览左上角：文本卡的正文要让开这 20px，否则首行被盖住 */
+.dg-thumb--file .dg-textThumb { padding-top: 28px; }
 .dg-dim { font-size: 11px; color: var(--dsw-alias-label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* v1.6.3：同一视图里出现同名文件时的「同名 N 份 · 所在目录」提示。
    老板 11-25 截图：一组里并排两张「老人手部_GPT25_0.png」，看着像重复，
@@ -3031,6 +3203,9 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-deliveredSection { margin: 8px 12px 12px; }
 .dg-deliveredHead { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; opacity: .8; }
 .dg-deliveredWrap { position: relative; border: 1px dashed #6b5bd2; border-radius: 8px; }
+/* 2026-12-03：文件卡底部现在是两个按钮，左下角的「产出/引用」角标会压住按钮，
+   文件类别把它挪到右上角（左上是阶段角标，两边不打架）。 */
+.dg-deliveredWrapFile .dg-deliveredBadge { left: auto; right: 6px; bottom: auto; top: 6px; }
 .dg-deliveredBadge {
   position: absolute; left: 6px; bottom: 6px; z-index: 8;
   padding: 1px 6px; border-radius: 4px; font-size: 10px; line-height: 15px;
@@ -3332,6 +3507,72 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-viewerBody img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 .dg-viewerLayer { position: absolute; inset: 0; z-index: 30; background: var(--dsw-specific-sidebar-fill, #111); display: flex; flex-direction: column; }
 
+/* ===== 图纸预览（DXF / DWG）：SVG 浮层 =====
+   点击文件卡里的图纸时打开；背景沿用侧栏填充色，图本身由 ezdxf 渲染成 SVG。 */
+.dg-drawingLayer {
+  position: absolute; inset: 0; z-index: 36;
+  background: rgba(6, 8, 12, .66);
+  display: flex; align-items: center; justify-content: center;
+  padding: 18px;
+}
+.dg-drawingPanel {
+  display: flex; flex-direction: column;
+  width: 100%; height: 100%;
+  background: var(--dsw-specific-sidebar-fill, #111);
+  border: 1px solid var(--dsw-alias-border-l2, #2a2f38);
+  border-radius: 10px; overflow: hidden;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, .45);
+}
+.dg-drawingHead {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px 8px 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, #2a2f38);
+}
+.dg-drawingTitle {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px;
+}
+.dg-drawingState { flex: 0 0 auto; font-size: 12px; opacity: .72; }
+.dg-drawingBody {
+  flex: 1 1 auto; min-height: 0; position: relative;
+  display: flex; align-items: center; justify-content: center;
+  overflow: auto; background: #101319;
+}
+/* 缩放层：宽度/高度由内联样式按倍率给（放大即重新布局，矢量永远清晰）。
+   宽度是百分比，作为 flex 子项要 flex:0 0 auto 才能按百分比撑开 */
+.dg-drawingStage {
+  flex: 0 0 auto;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+}
+/* 拖动的是视图，不是图片文件；不掐掉原生 drag 会干扰双击复位 */
+.dg-drawingStage img { user-select: none; -webkit-user-drag: none; }
+.dg-drawingImg { max-width: 100%; max-height: 100%; display: block; }
+/* PDF 每页一张 PNG，竖排；页面本身给白底和投影，翻页感更接近阅读器。
+   高度交给内容撑开（不再 100% + 自己滚），这样父层才能整页滚动、缩放时才不打架 */
+.dg-drawingPages {
+  width: 100%;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: 12px;
+}
+.dg-drawingPage {
+  max-width: 100%; display: block; background: #fff;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .38);
+}
+.dg-drawingHint { padding: 18px; font-size: 13px; line-height: 1.7; opacity: .82; }
+/* 缩放控件与操作提示 */
+.dg-drawingZoomBox { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
+.dg-drawingZoomVal { min-width: 52px; justify-content: center; font-variant-numeric: tabular-nums; }
+.dg-drawingTip {
+  position: absolute; right: 10px; bottom: 8px;
+  padding: 3px 9px; border-radius: 11px;
+  font-size: 11px; line-height: 1.5; color: #e8ecf3;
+  background: rgba(0, 0, 0, .46);
+  opacity: .66; pointer-events: none; user-select: none;
+  transition: opacity .18s ease;
+}
+
 /* ===== v0.17.0 轻提示：写进输入框的结果反馈 =====
    不打断操作，2.6 秒自动消失；贴在面板底部居中，不遮挡卡片。 */
 .dg-toast {
@@ -3466,7 +3707,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
 }
 .dg-textPre { margin: 0; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; color: var(--dsw-alias-label-primary); user-select: text; }
 .dg-fileBody { padding-top: 4px; }
-.dg-fileGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.dg-fileGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .dg-fileCard2 { cursor: pointer; }  /* 覆盖 .dg-card 的 zoom-in 与 overflow/padding */
 .dg-fileCard2 { overflow: visible; padding: 12px 14px; }
 .dg-copyBtn { flex: 0 0 auto; font-size: 11px; padding: 3px 8px; white-space: nowrap; }
@@ -6946,17 +7187,113 @@ ${absPath}
     }
 
     /** 单张缩略图卡片：独立加载、独立失败，互不影响。 */
-    function Card({ item, t, onOpen, limiter, onContextMenu, onDoubleClick, nameCounts }) {
+    function Card({ item, t, onOpen, onPreviewDoc, limiter, onContextMenu, onDoubleClick, nameCounts, absPath, onWriteDraft, onCopyFile, onOpenFolder }) {
       const [state, setState] = React.useState({ status: 'pending' })
       const [node, setNode] = React.useState(null)
+      // 2026-12-03：文件卡上的「复制文件」按钮反馈态（1.6 秒后自动复原）
+      const [copied, setCopied] = React.useState(false)
+      React.useEffect(() => {
+        if (copied === false) return undefined
+        const timer = setTimeout(() => setCopied(false), 1600)
+        return () => clearTimeout(timer)
+      }, [copied])
+      // 并发闸门兜底：分组视图早期调用方没传 limiter，缺了它文本/文档预览会直接抛错。
+      const gate = React.useCallback(
+        (fn) => (typeof limiter === 'function' ? limiter(fn) : fn()),
+        [limiter],
+      )
+      // 2026-12-03：图纸 / PDF 不是图片，不能让 <img> 去 fetchRaw —— 那段必然失败，
+      // 卡片会空白重试三次（老板截图里 dwg 卡片就是空的）。改成类型占位，点击走文档预览。
+      const rawExt = String(item?.extension ?? '').toLowerCase()
+      const cardExt = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
+      const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || cardExt === '.pdf'
+      const isTextCard = DG_TEXT_PREVIEW_EXTS.has(cardExt)
+      // 2026-12-03：只有非图片卡才给名称加淡底标签。
+      // 图片卡的缩略图本身就是识别锚点，名称保持原样（老板明确要求别动图片卡）。
+      const isImageCard = IMAGE_EXTS.includes(cardExt)
+      // 单击 / 回车统一走这里：图片进查看器，其余（文本 / 图纸 / PDF / 通用文件）进预览。
+      const openSelf = React.useCallback((anchorEl) => {
+        if ((!isImageCard || isDocCard || isTextCard) && typeof onPreviewDoc === 'function') {
+          onPreviewDoc(item, typeof absPath === 'string' ? absPath : '')
+          return
+        }
+        if (typeof onOpen === 'function') onOpen(item, anchorEl)
+      }, [item, absPath, onPreviewDoc, onOpen, isImageCard, isDocCard, isTextCard])
       // v0.17.0：单击延迟计时器（双击时取消，避免「闪一下大图」）
       const clickTimer = React.useRef(null)
       React.useEffect(() => () => {
         if (clickTimer.current !== null) clearTimeout(clickTimer.current)
       }, [])
 
+      // 2026-12-03：既不是图片、也不是文本 / 图纸 / PDF 的文件（docx、xlsx、skp、zip…）
+      // 在插件里没有可渲染的预览 —— 旧实现会把它当图片去 fetchRaw，解码失败后显示
+      // 「无法加载」，比不预览更糟。这里直接给「类型 + 点击预览」占位，与本版设计一致。
+      React.useEffect(() => {
+        if (isImageCard || isDocCard || isTextCard) return
+        setState((prev) => (prev.status === 'doc' ? prev : { status: 'doc' }))
+      }, [isImageCard, isDocCard, isTextCard, item.relPath])
+
       React.useEffect(() => {
         if (node === null) return undefined
+        // 2026-12-03：文档卡（PDF/DXF/DWG）与文本卡（md/txt/csv…）不再只给占位 ——
+        // 懒加载真预览：PDF 取第 1 页 PNG、图纸用 SVG（与浮层共享磁盘缓存，点开秒开）、
+        // 文本取前几行片段。失败退回类型占位，点击仍可打开浮层。
+        if (isDocCard || isTextCard) {
+          let cancelledDoc = false
+          let docUrl = null
+          let docStarted = false
+          const cleanupDoc = () => {
+            cancelledDoc = true
+            if (docUrl !== null) { URL.revokeObjectURL(docUrl); docUrl = null }
+          }
+          const runDoc = () => {
+            if (docStarted) return
+            docStarted = true
+            gate(async () => {
+              if (isTextCard) {
+                const blob = await fetchRaw(item.relPath, new AbortController().signal)
+                if (cancelledDoc) return
+                const lines = String(await blob.text()).split(/\r\n|\r|\n/)
+                const at = lines.findIndex((s) => s.trim() !== '')
+                const snippet = lines.slice(at < 0 ? 0 : at, (at < 0 ? 0 : at) + 10).join('\n').slice(0, 420)
+                setState({ status: 'textready', snippet })
+                return
+              }
+              const r = await callHost('preview', { path: item.relPath })
+              if (cancelledDoc) return
+              if (r?.ok !== true) { setState({ status: 'doc' }); return }
+              let url = null
+              if (r.kind === 'pdf' && Array.isArray(r.pages) && r.pages.length > 0) {
+                const bin = atob(String(r.pages[0]?.data ?? ''))
+                const bytes = new Uint8Array(bin.length)
+                for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+                url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+              } else {
+                const svg = String(r.svg ?? '')
+                if (svg === '') { setState({ status: 'doc' }); return }
+                url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+              }
+              if (cancelledDoc) { URL.revokeObjectURL(url); return }
+              docUrl = url
+              setState({ status: 'docready', url })
+            }).catch(() => {
+              if (!cancelledDoc) setState({ status: 'doc' })
+            })
+          }
+          if (typeof IntersectionObserver !== 'function') {
+            runDoc()
+            return cleanupDoc
+          }
+          const docObserver = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue
+              docObserver.disconnect()
+              runDoc()
+            }
+          }, { rootMargin: '160px' })
+          docObserver.observe(node)
+          return () => { docObserver.disconnect(); cleanupDoc() }
+        }
         let cancelled = false
         let started = false
         let sourceUrl = null
@@ -6970,7 +7307,7 @@ ${absPath}
           if (started) return
           started = true
           setState({ status: 'pending' })
-          limiter(async () => {
+          gate(async () => {
             const blob = await fetchRaw(item.relPath, controller.signal)
             if (cancelled) return
             try {
@@ -7026,7 +7363,7 @@ ${absPath}
           observer.disconnect()
           cleanup()
         }
-      }, [node, item.relPath, limiter])
+      }, [node, item.relPath, gate, isDocCard, isTextCard, isImageCard])
 
       // v1.6.8：交付项的宽高可能缺失（null/undefined）；旧判断 `!== null`
       // 会让 undefined 漏过去，format 后显示成 `(w) × (h)`。必须是有效正数才显示。
@@ -7045,31 +7382,57 @@ ${absPath}
       // 前端只负责显示 —— 绝不能自己按已加载的 60 条数，那样大组会全部显示成 60。
       const sharedWith = Number(item.sharedWith) >= 2 ? Math.trunc(Number(item.sharedWith)) : 0
 
-      return h('button', {
-        type: 'button',
+      // 2026-12-03：文件卡里要放「写入输入框 / 复制文件 / 打开位置」三个真按钮，
+      // <button> 里嵌 <button> 是非法结构（浏览器会拆 DOM），所以文件卡换成 div + role=button；
+      // 图片卡维持原 <button>，一个字节不动。
+      const ftype = ftypeOfExt(cardExt)
+      const typeBadgeText = (cardExt === '' ? 'file' : cardExt.slice(1)).slice(0, 4).toUpperCase()
+      const copyAction = async (event) => {
+        event.stopPropagation()
+        event.preventDefault()
+        if (typeof onCopyFile !== 'function') return
+        const ok = await onCopyFile(item.relPath)
+        if (ok === true) setCopied(true)
+      }
+
+      return h(isImageCard ? 'button' : 'div', {
+        type: isImageCard ? 'button' : undefined,
+        role: isImageCard ? undefined : 'button',
+        tabIndex: isImageCard ? undefined : 0,
         ref: setNode,
-        className: `dg-card dg-cat-${item.category || 'none'}`,
+        className: `dg-card dg-cat-${item.category || 'none'}${isImageCard ? '' : ' dg-fileCard'}`,
         title: `${item.relPath}${item.category ? `\n[${t('cat' + item.category[0].toUpperCase() + item.category.slice(1))}]` : ''}`,
         'data-gallery-card': item.relPath,
         'data-gallery-relpath': item.relPath,
         'data-gallery-category': item.category || '',
+        'data-gallery-filecard': isImageCard ? undefined : '1',
         // v0.17.0：单击延迟 220ms 才开查看器。
         // 双击 = 写进输入框；浏览器会先发两次 click 再发 dblclick，
         // 若立即开查看器，用户会看到「闪一下大图又被关掉」。
         // 第二次 click（event.detail > 1）取消计时器 → 查看器从未打开。
         onClick: (event) => {
-          if (typeof onDoubleClick !== 'function') { onOpen(item, event.currentTarget); return }
+          const anchor = event.currentTarget
+          // 图纸 / PDF / 文本 / 通用文件：交给预览层，别开图片查看器
+          const openOne = () => { openSelf(anchor) }
+          if (typeof onDoubleClick !== 'function') { openOne(); return }
           if (event.detail > 1) {
             if (clickTimer.current !== null) { clearTimeout(clickTimer.current); clickTimer.current = null }
             return
           }
           if (clickTimer.current !== null) clearTimeout(clickTimer.current)
-          const anchor = event.currentTarget
           clickTimer.current = setTimeout(() => {
             clickTimer.current = null
-            onOpen(item, anchor)
+            openOne()
           }, 220)
         },
+        // 文件卡换成 div 后，键盘可达性要自己补（原来 <button> 自带 Enter/Space）
+        onKeyDown: isImageCard
+          ? undefined
+          : (event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              openSelf(event.currentTarget)
+            },
         // v0.17.0：双击 → 把「文件名 + 绝对路径 + 主遮罩」写进输入框草稿
         onDoubleClick: typeof onDoubleClick === 'function'
           ? (event) => { event.preventDefault(); onDoubleClick(item, event) }
@@ -7088,7 +7451,7 @@ ${absPath}
               'data-gallery-badge': item.category,
             }, t('cat' + item.category[0].toUpperCase() + item.category.slice(1)))
           : null,
-        h('div', { className: 'dg-thumb', key: 'thumb' },
+        h('div', { className: isImageCard ? 'dg-thumb' : 'dg-thumb dg-thumb--file', key: 'thumb' },
           state.status === 'ready'
             ? h('img', {
                 src: state.url,
@@ -7099,10 +7462,25 @@ ${absPath}
                 height: THUMB_SIZE,
                 'data-gallery-thumb-raw': state.thumbFallback ? '1' : undefined,
               })
-            : h('div', { className: 'dg-placeholder', 'data-gallery-placeholder': state.status },
-                state.status === 'failed'
-                  ? [h('div', { key: 'msg' }, t('thumbFailed')), h('code', { key: 'name' }, item.name)]
-                  : t('loading')),
+            : state.status === 'docready'
+              ? h('img', {
+                  src: state.url,
+                  alt: item.name,
+                  decoding: 'async',
+                  className: 'dg-docPreviewImg',
+                  draggable: false,
+                })
+              : state.status === 'textready'
+                ? h('div', { className: 'dg-textThumb', key: 'textthumb' }, state.snippet)
+                : state.status === 'doc'
+                  ? h('div', { className: 'dg-docThumb', 'data-gallery-doc': cardExt.slice(1) }, [
+                      h('span', { className: 'dg-docExt', key: 'ext' }, cardExt.slice(1).toUpperCase()),
+                      h('span', { className: 'dg-docHint', key: 'hint' }, t('docPreviewHint')),
+                    ])
+                  : h('div', { className: 'dg-placeholder', 'data-gallery-placeholder': state.status },
+                      state.status === 'failed'
+                        ? [h('div', { key: 'msg' }, t('thumbFailed')), h('code', { key: 'name' }, item.name)]
+                        : t('loading')),
         ),
         h('div', { className: 'dg-meta', key: 'meta' }, [
           // v1.6.3：同名提醒放在文件名上方，只在重名时出现；目录用琥珀色，
@@ -7123,9 +7501,78 @@ ${absPath}
                 'data-gallery-card-shared': String(sharedWith),
               }, format(t('cardSharedWith'), { n: sharedWith }))
             : null,
-          h('span', { className: 'dg-name', key: 'name' }, item.name),
-          h('span', { className: 'dg-dim', key: 'dim' }, dims),
-          h('span', { className: 'dg-dim', key: 'time' }, formatTime(item.mtime)),
+          // 2026-12-03：文件卡（非图片）名称挂淡底标签 + 前置类型徽标；图片卡保持一行裸字，
+          // 结构一个节点都不增 —— 名称仍是这个 span 的唯一文本子节点，省略号行为与原实现一致。
+          isImageCard
+            ? h('span', {
+                className: 'dg-name',
+                key: 'name',
+              }, item.name)
+            : h('div', { className: 'dg-nameRow', key: 'nameRow', 'data-gallery-ftype': ftype }, [
+                h('span', {
+                  className: 'dg-ftBadge',
+                  key: 'ft',
+                  'data-gallery-ftype': ftype,
+                  title: t('fileTypeHint'),
+                }, typeBadgeText),
+                h('span', {
+                  className: 'dg-name dg-name--file',
+                  key: 'name',
+                  'data-gallery-ftype': ftype,
+                  title: item.name,
+                }, item.name),
+              ]),
+          // 图片看像素尺寸、文件看体积 —— 文件卡上「尺寸未知」是机器无可读尺寸，没有信息量。
+          // 「打开位置」放到这一行右端：三个按钮挤一行必然换行，图标常驻又不占正文宽度。
+          isImageCard
+            ? h('span', { className: 'dg-dim', key: 'dim' }, dims)
+            : h('div', { className: 'dg-dimRow', key: 'dimRow' }, [
+                h('span', { className: 'dg-dim', key: 'dim' }, `${formatBytes(item.size)} · ${formatTime(item.mtime)}`),
+                h('button', {
+                  type: 'button', key: 'folder',
+                  className: 'dg-fcBtn dg-fcBtnIcon',
+                  'data-gallery-open-folder': item.relPath,
+                  title: t('openFolder'),
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    event.preventDefault()
+                    if (typeof onOpenFolder === 'function') onOpenFolder(item)
+                  },
+                }, '📂'),
+              ]),
+          isImageCard
+            ? h('span', { className: 'dg-dim', key: 'time' }, formatTime(item.mtime))
+            : null,
+          // 2026-12-03：老文件卡上的快捷按钮挪进预览卡（老板要求保留）。
+          // 两个文字按钮等分一行，任何卡宽都不会换行；点击不触发卡片的预览。
+          isImageCard
+            ? null
+            : h('div', { className: 'dg-fileActions', key: 'fileActions' }, [
+                h('button', {
+                  type: 'button', key: 'draft',
+                  className: 'dg-fcBtn dg-fcBtnPrimary',
+                  'data-gallery-write-draft': item.relPath,
+                  title: t('writeDraftHint'),
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    event.preventDefault()
+                    if (typeof onWriteDraft === 'function') onWriteDraft(item, event)
+                  },
+                }, [
+                  h('span', { className: 'dg-fcIco', key: 'i' }, '📝'),
+                  h('span', { key: 'l' }, t('writeDraft')),
+                ]),
+                h('button', {
+                  type: 'button', key: 'copy',
+                  className: `dg-fcBtn${copied ? ' dg-fcBtnOk' : ''}`,
+                  'data-gallery-card-copy-file': item.relPath,
+                  title: t('copyFileHint'),
+                  onClick: copyAction,
+                }, [
+                  h('span', { className: 'dg-fcIco', key: 'i' }, copied ? '✓' : '⧉'),
+                  h('span', { key: 'l' }, copied ? t('copied') : t('copyFile')),
+                ]),
+              ]),
         ]),
       ])
     }
@@ -11130,7 +11577,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             : buildAbsPath(view.status === 'ready' ? view.data.root : '', item.relPath)),
           // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 移动 / 改标签会打到原文件，
           // 只留查看 / 引用 / 标记。判据用 relPath 前缀，与宿主路由一致。
-          isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@'),
+          isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@') && item?.origin !== 'produced',
+          // 产出根外：本次产出可删除/隐藏/定位/复制，但改标签仍会写到外部文件，继续屏蔽。
+          outsideRoot: String(item?.relPath ?? '').startsWith('@@delivery@@'),
           x: event.clientX,
           y: event.clientY,
         })
@@ -11249,6 +11698,170 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 引用后面声明的 const 会直接 TDZ 白屏（v0.16.0 踩过）。
        */
       const [pasteNotice, setPasteNotice] = React.useState(null)
+
+      /**
+       * 图纸预览（DXF / DWG）。
+       * 文件卡的点击原本交给右侧栏按文本打开；图纸是二进制或矢量数据，
+       * 走文本预览只会看到乱码，所以这两类改由本面板内的 SVG 浮层显示。
+       * status: loading | ready | error
+       */
+      const [drawingPreview, setDrawingPreview] = React.useState(null)
+      /**
+       * 图纸浮层的视图状态（2026-12-03）：缩放。
+       *
+       * 关键决定：**放大改的是内容的布局尺寸，不是 CSS transform。**
+       * transform 相当于让浏览器把已经光栅化好的结果拉大，倍数一高线条就成块；
+       * 按新尺寸重新布局，SVG 会按新宽度重新绘制 —— 放到 20 倍还是矢量那么锐。
+       * 代价是放大后要靠滚动来看，所以平移用 scrollLeft/scrollTop，拖动也改成拖滚动。
+       */
+      const [drawingZoom, setDrawingZoom] = React.useState(1)
+      const [drawingDragging, setDrawingDragging] = React.useState(false)
+      const drawingZoomRef = React.useRef(1)
+      /**
+       * 待应用的缩放锚点 { ux, uy, ax, ay }：
+       * 内容坐标（缩放前的内容像素 / 当前倍率）+ 光标在容器里的位置。
+       * 尺寸要等 React 提交后才变，所以先记下来、量完再换算成滚动位置。
+       */
+      const drawingAnchorRef = React.useRef(null)
+      const drawingBodyRef = React.useRef(null)
+      const drawingDragRef = React.useRef(null)
+      const resetDrawingView = React.useCallback(() => {
+        drawingZoomRef.current = 1
+        drawingAnchorRef.current = null
+        setDrawingZoom(1)
+        const node = drawingBodyRef.current
+        if (node !== null) {
+          node.scrollLeft = 0
+          node.scrollTop = 0
+        }
+      }, [])
+      /**
+       * 缩到指定倍率，并让容器内 (ax, ay) 这个点在缩放前后停在原处。
+       * 这里只记锚点、不直接改滚动位置 —— 此刻 DOM 还是旧尺寸，量出来的滚动量是错的。
+       */
+      const zoomDrawingTo = React.useCallback((target, ax, ay) => {
+        const cur = drawingZoomRef.current
+        const zoom = Math.min(DRAWING_MAX_ZOOM, Math.max(1, target))
+        if (Math.abs(zoom - cur) < 1e-3) return
+        const node = drawingBodyRef.current
+        if (node !== null) {
+          drawingAnchorRef.current = {
+            ux: (node.scrollLeft + ax) / cur,
+            uy: (node.scrollTop + ay) / cur,
+            ax,
+            ay,
+          }
+        }
+        drawingZoomRef.current = zoom
+        setDrawingZoom(zoom)
+      }, [])
+      // 尺寸已更新、尚未绘制时校正滚动位置，否则会看到一帧跳动。
+      // 不能塞进 setState 的 updater：那里面读不到也改不了真实 DOM。
+      React.useLayoutEffect(() => {
+        const node = drawingBodyRef.current
+        const anchor = drawingAnchorRef.current
+        if (node === null || anchor === null) return
+        drawingAnchorRef.current = null
+        node.scrollLeft = anchor.ux * drawingZoom - anchor.ax
+        node.scrollTop = anchor.uy * drawingZoom - anchor.ay
+      }, [drawingZoom])
+      // 一个预览可能有多张图（PDF 多页），所以按数组记 Blob URL，关闭时逐个释放。
+      const drawingUrlRef = React.useRef([])
+      const closeDrawingPreview = React.useCallback(() => {
+        for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
+        drawingUrlRef.current = []
+        setDrawingPreview(null)
+      }, [])
+      /** 返回 true 表示已接管（图纸类），false 表示调用方继续走原逻辑。 */
+      /**
+       * 图纸 / PDF 预览（2026-12-03 扩展）。
+       *
+       * DXF / DWG：宿主用 ezdxf 渲成 SVG（DWG 先经 accoreconsole 转 DXF），浮层里按图显示。
+       * PDF：宿主用 pypdfium2 每页渲一张 PNG（base64 内联），浮层里竖排。
+       *      不用 Electron 自带阅读器 —— 它受 webPreferences.plugins 控制，
+       *      宿主没开就是一片空白，前端还探测不到失败。
+       *
+       * 返回 true 表示这次点击已被接管，调用方不要再走图片查看器
+       * （之前交付分区就是漏了这一步：点 dwg 进的是图片查看器，一片空白）。
+       */
+      const openDrawingPreview = React.useCallback((abs, item) => {
+        const rawExt = String(item?.extension ?? '').toLowerCase()
+        const ext = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
+        const isTextFile = DG_TEXT_PREVIEW_EXTS.has(ext)
+        if (!isTextFile && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
+        const title = String(item?.name ?? '')
+        const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : 'svg')
+        const releaseUrls = () => {
+          for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
+          drawingUrlRef.current = []
+        }
+        const showUrls = (urls, total) => {
+          releaseUrls()
+          drawingUrlRef.current = urls
+          setDrawingPreview({ title, mode, status: 'ready', urls, total: Math.max(total, urls.length), message: '' })
+        }
+        const pngUrlOf = (b64) => {
+          const bin = atob(String(b64 ?? ''))
+          const bytes = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+          return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+        }
+        setDrawingPreview({ title, mode, status: 'loading', urls: [], total: 0, message: '' })
+        // 换一张图纸就回到 100%：沿用上一张的缩放/平移，会让人以为新图没画全。
+        resetDrawingView()
+        void (async () => {
+          try {
+            if (mode === 'text') {
+              const blob = await fetchRaw(item.relPath, new AbortController().signal)
+              const text = await blob.text()
+              setDrawingPreview({ title, mode, status: 'ready', text: String(text), urls: [], total: 1, message: '' })
+              return
+            }
+            const r = await callHost('preview', { path: item.relPath })
+            if (r?.ok !== true) {
+              setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
+              return
+            }
+            if (r.kind === 'pdf' && Array.isArray(r.pages)) {
+              const urls = r.pages.map((p) => pngUrlOf(p?.data))
+              if (urls.length === 0) {
+                setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
+                return
+              }
+              showUrls(urls, Number(r.total) || urls.length)
+              return
+            }
+            showUrls([URL.createObjectURL(new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' }))], 1)
+          } catch (error) {
+            setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t(mode === 'text' ? 'textPreviewFailed' : 'drawingPreviewFailed') })
+          }
+        })()
+        return true
+      }, [t, resetDrawingView])
+      /**
+       * 图纸浮层的滚轮缩放（2026-12-03）。
+       *
+       * passive:false 才能 preventDefault —— 否则滚轮穿过浮层去滚下面的资产网格，
+       * 图和列表一起动，观感很糟。
+       * 多页 PDF 在 100% 时把滚轮让给浏览器：那会儿页面还没放大，滚轮用来翻页更顺手；
+       * 一旦放大就交给缩放，因为这时要看的是细节，不是换页。
+       */
+      React.useEffect(() => {
+        const node = drawingBodyRef.current
+        if (node === null || drawingPreview === null || drawingPreview.status !== 'ready') return undefined
+        const onWheel = (event) => {
+          const cur = drawingZoomRef.current
+          const multiPage = drawingPreview.mode === 'pdf' && (drawingPreview.urls || []).length > 1
+          if (multiPage && cur === 1) return
+          event.preventDefault()
+          const factor = event.deltaY > 0 ? 1 / 1.18 : 1.18
+          const rect = node.getBoundingClientRect()
+          // 传光标在容器内的位置，滚动量由 zoomDrawingTo 内部并进去
+          zoomDrawingTo(cur * factor, event.clientX - rect.left, event.clientY - rect.top)
+        }
+        node.addEventListener('wheel', onWheel, { passive: false })
+        return () => node.removeEventListener('wheel', onWheel)
+      }, [drawingPreview, zoomDrawingTo])
       const showPasteNotice = React.useCallback((kindOf, text, actions) => {
         setPasteNotice({
           kind: kindOf,
@@ -11845,7 +12458,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           if (!alive || changesBusyRef.current) return
           changesBusyRef.current = true
           try {
-            const r = await callHost('changes', { since: changesVersionRef.current })
+            // v1.6.9：带上当前会话，宿主才能把「产出根外的 present 交付」算进变动信号
+            const r = await callHost('changes', { since: changesVersionRef.current, sessionId })
             if (!alive || r?.ok !== true) return
             const v = Number(r.version) || 0
             if (v <= changesVersionRef.current) return
@@ -11973,7 +12587,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           changesKickRef.current = null
           clearInterval(timer)
         }
-      }, [callHost, kind, scope, viewer, refresh])
+      }, [callHost, kind, scope, viewer, refresh, sessionId])
 
       /** 写操作成功后调用：立刻检查一次变动，不用等 1 秒轮询 */
       const kickChanges = React.useCallback(() => {
@@ -12201,16 +12815,23 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [data])
       const items = data?.items ?? []
       /**
-       * v1.6.8：对话交付 —— 助手 present 过、但落在产出根之外的媒体。
-       * 只在「当前对话」视图出现；只读，不进批量 / 标记 / 删除，也不进全局资产。
+       * 2026-12-02：产出根外、但属于本对话的两类文件分开渲染。
+       * 产出：write/edit/命令生成/present 有写出证据；引用：只有 read_image 读过。
        */
+      const outsideKindMatch = (it) => {
+        const ext = String(it?.extension ?? '').toLowerCase()
+        const isAudio = /^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
+        const isVideo = it?.mediaType === 'video'
+        const isImage = it?.mediaType === 'image' || (!isAudio && !isVideo && /^\.(png|jpg|jpeg|webp|gif|bmp|avif|tif|tiff)$/.test(ext))
+        if (kind === 'media') return isVideo || isAudio
+        if (kind === 'image') return isImage
+        return !isVideo && !isAudio && !isImage && !DG_MACHINE_FILE_RE.test(ext)
+      }
       const deliveredItems = scope === 'session' && Array.isArray(data?.delivered)
-        ? data.delivered.filter((it) => {
-            const ext = String(it?.extension ?? '').toLowerCase()
-            if (kind === 'media') return it?.mediaType === 'video' || /^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
-            if (kind === 'image') return it?.mediaType !== 'video' && !/^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
-            return false
-          })
+        ? data.delivered.filter(outsideKindMatch)
+        : []
+      const referencedItems = scope === 'session' && Array.isArray(data?.referenced)
+        ? data.referenced.filter(outsideKindMatch)
         : []
       /**
        * 顶部分类筛选后的可见条目（v0.14.3）。
@@ -12221,6 +12842,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const visibleItems = React.useMemo(
         () => items.filter((it) => categoryFilter[bucketOf(it)] !== false),
         [items, categoryFilter, bucketOf])
+      /**
+       * 2026-12-02：交付分区里当前分类开关下可见的条数。
+       * 顶部「N / M 条」必须把交付算进去 —— 只在产出根外产出的对话，
+       * items 恒为 0，以前顶部一直是「0 / 0 条」，跟下面 13 张交付图对不上。
+       */
+      const deliveredVisibleItems = React.useMemo(
+        () => deliveredItems.filter((it) => categoryFilter[bucketOf(it)] !== false),
+        [deliveredItems, categoryFilter, bucketOf])
       // 右键菜单的回调要在不重建依赖的前提下读到最新的列表，所以同步到 ref
       const itemsRef = React.useRef(items)
       itemsRef.current = items
@@ -12324,8 +12953,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             data === null
               ? (view.status === 'failed' ? t('errorTitle') : t('loading'))
               : (scope === 'global' && Array.isArray(data.groups) && data.groups.length > 0
-                ? format(t('subCountGroups'), { total: data.total, groups: data.groups.length })
-                : format(t('subCount'), { shown: visibleItems.length, total: data.total }))),
+                // 2026-12-02：交付项已补进「当前对话」组，总数也要加上，
+                // 否则组里看得见、顶部总数却少一截。
+                ? format(t('subCountGroups'), {
+                    total: data.total + Number(data.deliveredTotal ?? 0),
+                    groups: data.groups.length,
+                  })
+                : format(t('subCount'), {
+                    shown: visibleItems.length + deliveredVisibleItems.length,
+                    total: data.total + Number(data.deliveredTotal ?? 0),
+                  }))),
         ]),
         scopeSwitch,
         // 图片 / 文件 / 音视频 三画廊切换（v0.10.1）
@@ -12587,7 +13224,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         ])
       }
 
-      const legend = data !== null && items.length > 0
+      const legend = data !== null && (items.length > 0 || deliveredItems.length > 0 || referencedItems.length > 0)
         ? h('div', { className: 'dg-legend', key: 'legend', 'data-gallery-filterbar': true }, [
             // v0.14.2：只留原生标签四个开关；手动改过的标签 Host 已覆写，直接按新标签归类
             filterToggle('final', t('catFilterFinal'),
@@ -12866,6 +13503,37 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           ])
         : null
 
+      /**
+       * 2026-12-03：文件卡的附加交互（点击预览 / 写入输入框 / 复制文件 / 打开位置）。
+       * 四个调用点（当前对话扁平网格、全局分组网格、本次产出、引用资料）共用这一份，
+       * 避免四处各写一遍导致行为漂移。图片卡不传，行为与旧版完全一致。
+       */
+      const fileCardExtras = (item) => ({
+        onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },
+        onCopyFile: (relPath) => doCopyAssets([relPath]),
+        onOpenFolder: () => {
+          void callHost('reveal', { path: item.relPath })
+            .catch((e) => console.error('dsh-gallery: reveal 失败', e))
+        },
+        // 点卡片 / 回车：图纸走 SVG 浮层，其余（文本 / 通用文件）走 DSH 右侧栏预览，
+        // 侧栏打不开时兜底把绝对路径复制出来（老文件卡就是这个行为，不能退化）。
+        onPreviewDoc: (target, absHint) => {
+          const abs = typeof absHint === 'string' && absHint !== ''
+            ? absHint
+            : (typeof target?.absPath === 'string' && target.absPath !== ''
+              ? target.absPath
+              : buildAbsPath(data === null ? '' : data.root, String(target?.relPath ?? '')))
+          if (openDrawingPreview(abs, target)) return
+          const address = sessionFileAddressOf(sessionId, abs)
+          try {
+            ctxRef.current.sidebarRight.openResource(address, { kind: 'text' })
+          } catch (error) {
+            console.error('dsh-gallery: 侧栏预览失败', error, address)
+            void copyText(abs)
+          }
+        },
+      })
+
       let body
       if (view.status === 'loading') {
         body = h('div', { className: 'dg-body', key: 'body' }, h('p', { className: 'dg-status' }, t('loading')))
@@ -12888,7 +13556,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               onClick: () => setSettingsOpen(true),
             }, t('changeRoot'))),
         ])
-      } else if (items.length === 0) {
+      } else if (items.length === 0 && deliveredItems.length === 0 && referencedItems.length === 0) {
+        // v1.6.10：present 交付图不落在产出根内，items 天然为 0 —— 不能只看
+        // items.length 就判空，否则「对话交付」分区被整段吞掉（1.6.8 起的老 bug）。
         // 当前对话为空时，要区分：会话记录没找到 / 日志空 / 找到了但确实没产出
         // 全局为空时，按画廊类型给不同文案（图片 / 文件）
         let emptyText = kind === 'file' ? t('emptyFile')
@@ -12961,7 +13631,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               ? (event) => {
                   const target = event.target
                   if (target !== null && target !== undefined && typeof target.closest === 'function') {
-                    if (target.closest('[data-gallery-label-edit],[data-gallery-card-check],[data-gallery-card-copy-file]') !== null) return
+                    if (target.closest('[data-gallery-label-edit],[data-gallery-card-check],[data-gallery-card-copy-file],[data-gallery-write-draft],[data-gallery-open-folder]') !== null) return
                   }
                   event.preventDefault()
                   event.stopPropagation()
@@ -13067,30 +13737,21 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               }), item, `${groupKey}:${item.relPath}`)
             }
             if (kind === 'file') {
-              return wrapCard(h(FileCard, {
+              // 2026-12-03：全局分组的文件改走统一预览卡（原来走的是没有预览区的老文件卡，
+              // 老板截图「全局资产下一个预览都没有」就是这个原因）。
+              return wrapCard(h(Card, {
                 key: `${groupKey}:${item.relPath}`,
                 item: enriched,
                 t,
+                limiter: limiter.current,
+                nameCounts: sameNames,
                 absPath: (typeof item?.absPath === 'string' && item.absPath !== ''
           ? item.absPath
           : buildAbsPath(data.root, item.relPath)),
-                onOpenFolder: () => { void callHost('reveal', { path: item.relPath }).catch((e) => console.error('dsh-gallery: reveal 失败', e)) },
                 onContextMenu: openContextMenu,
                 // v0.17.0：双击写进输入框
                 onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
-                onPreview: (abs) => {
-                  const address = sessionFileAddressOf(sessionId, abs)
-                  try {
-                    ctxRef.current.sidebarRight.openResource(address, { kind: 'text' })
-                  } catch (error) {
-                    console.error('dsh-gallery: 侧栏预览失败', error, address)
-                    void copyText(abs)
-                  }
-                },
-                // 2026-11-19：卡面按钮改成「复制文件」（写系统剪贴板），与右键菜单那条一致
-                onCopyFile: (relPath) => doCopyAssets([relPath]),
-                // 另一个按钮从「预览」换成「写进输入框」，与双击同一条链路
-                onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },
+                ...fileCardExtras(enriched),
               }), item, `${groupKey}:${item.relPath}`)
             }
             return wrapCard(h(Card, {
@@ -13115,6 +13776,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 // v0.16.2：把这张图所属的组带给查看器，裁剪产物要落回同一个对话
                 openViewer(pos, anchorEl ?? null, list, false, { sessionId: groupKey, title: groupMeta?.title ?? '' })
               },
+              // 2026-12-03：全局分组里的图纸 / PDF 也走文档预览
+              onPreviewDoc: (target) => { openDrawingPreview(target?.absPath ?? '', target) },
             }), item, `${groupKey}:${item.relPath}`)
           }
 
@@ -13443,29 +14106,21 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       // 否则「图片」视图会与分组视图两套口径（分组有提示、扁平没有）。
       const flatNameCounts = countNamesOf(visibleItems)
       const gridChildren = visibleItems.map((item) => wrapCard(kind === 'file'
-          ? h(FileCard, {
+          // 2026-12-03：文件视图与图片视图共用同一套卡（含文本 / 图纸 / PDF 预览），
+          // 只多挂一组文件专属交互（类型徽标 + 三个快捷按钮）。
+          ? h(Card, {
               key: item.relPath,
               item,
               t,
+              limiter: limiter.current,
+              nameCounts: flatNameCounts,
               absPath: (typeof item?.absPath === 'string' && item.absPath !== ''
           ? item.absPath
           : buildAbsPath(data.root, item.relPath)),
-              onOpenFolder: (abs) => { void callHost('reveal', { path: item.relPath }).catch((e) => console.error('dsh-gallery: reveal 失败', e)) },
               onContextMenu: openContextMenu,
               // v0.17.0：双击写进输入框（当前对话的文件卡）
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
-              onPreview: (abs) => {
-                const address = sessionFileAddressOf(sessionId, abs)
-                try {
-                  ctxRef.current.sidebarRight.openResource(address, { kind: 'text' })
-                } catch (error) {
-                  console.error('dsh-gallery: 侧栏预览失败', error, address)
-                  // 兜底：至少把路径复制给用户
-                  void copyText(abs)
-                }
-              },
-              onCopyFile: (relPath) => doCopyAssets([relPath]),
-              onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },
+              ...fileCardExtras(item),
             })
           : h(Card, {
               key: item.relPath,
@@ -13478,18 +14133,17 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
               onOpen: (opened, anchorEl) => openViewer(visibleItems.indexOf(opened), anchorEl, visibleItems),
             }), item, item.relPath))
-      // v1.6.8：对话交付分区。卡片不写 data-gallery-card-wrap，批量框选不命中；
-      // 不挂标签 / 删除按钮，点开只在新标签查看，保持只读。
+      // 2026-12-02：本次产出分区。按成稿 / 过程稿角标显示，与「引用资料」彻底分开。
       const deliveredSectionNode = deliveredItems.length > 0
         ? h('div', { className: 'dg-deliveredSection', key: 'deliveredSection' }, [
-            h('div', { className: 'dg-deliveredHead', key: 'head' }, [
+            // 2026-12-02：去掉文字「?」。老板看到的是一个孤零零的问号（旧版本没定义
+            // .dg-hintDot 样式，它就渲染成裸字符）。说明挂到整行 title 上，鼠标一停就能看。
+            h('div', { className: 'dg-deliveredHead', key: 'head', title: t('deliveredHint') }, [
               h('span', { key: 'title' }, t('deliveredSection') + ' · ' + deliveredItems.length),
-              h('span', { key: 'hint', title: t('deliveredHint'), className: 'dg-hintDot' }, '?'),
             ]),
-            h('div', { className: 'dg-grid', key: 'grid' }, deliveredItems.map((item) => {
-              // v1.6.8 修正：交付卡片接回面板内查看 / 引用 / 标记。
+            h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}`, key: 'grid' }, deliveredItems.map((item) => {
               // relPath 带 @@delivery@@ 前缀，raw / marks / media 路由都认它；
-              // 删除 / 隐藏 / 移动 / 改标签在右键菜单里单独屏蔽，绝不碰原文件。
+              // 本分区是本次产出，角标按成稿 / 过程稿显示。
               const inner = kind === 'media'
                 ? h(MediaCard, {
                     key: item.relPath, item, t, limiter: limiter.current,
@@ -13501,19 +14155,72 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 : h(Card, {
                     key: item.relPath, item, t, limiter: limiter.current,
                     nameCounts: new Map(),
-                    onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                    absPath: item.absPath,
+                    // 2026-12-03：交付 / 引用里的 dwg、dxf、pdf 由文档预览接管，
+                    // 不能再落到图片查看器（老板点 dwg 一片空白就是这个原因）。
+                    // 文件类别额外挂上「写入输入框 / 复制文件 / 打开位置」三个按钮。
+                    ...(kind === 'file'
+                      ? fileCardExtras(item)
+                      : {
+                          onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                          onPreviewDoc: (target, absHint) => { openDrawingPreview(absHint || target?.absPath || '', target) },
+                        }),
                     onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
                     onContextMenu: openContextMenu,
                   })
               return h('div', {
-                className: 'dg-cardWrap dg-deliveredWrap',
+                className: `dg-cardWrap dg-deliveredWrap${kind === 'file' ? ' dg-deliveredWrapFile' : ''}`,
                 key: item.relPath + ':wrap',
                 'data-gallery-delivered': '1',
                 draggable: false,
                 title: t('deliveredHint') + '\n' + String(item.absPath ?? ''),
               }, [
                 inner,
-                h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t('deliveredBadge')),
+                h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t(item.category === 'final' ? 'catFinal' : item.category === 'input' ? 'catInput' : 'catIntermediate')),
+              ])
+            })),
+          ])
+        : null
+
+      const referencedSectionNode = referencedItems.length > 0
+        ? h('div', { className: 'dg-deliveredSection dg-referenceSection', key: 'referencedSection' }, [
+            h('div', { className: 'dg-deliveredHead', key: 'head', title: t('referencedHint') }, [
+              h('span', { key: 'title' }, t('referencedSection') + ' · ' + referencedItems.length),
+            ]),
+            h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}`, key: 'grid' }, referencedItems.map((item) => {
+              const inner = kind === 'media'
+                ? h(MediaCard, {
+                    key: item.relPath, item, t, limiter: limiter.current,
+                    absPath: item.absPath,
+                    onPlay: (target) => setMediaPlaying(target),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
+                  })
+                : h(Card, {
+                    key: item.relPath, item, t, limiter: limiter.current,
+                    nameCounts: new Map(),
+                    absPath: item.absPath,
+                    // 2026-12-03：交付 / 引用里的 dwg、dxf、pdf 由文档预览接管，
+                    // 不能再落到图片查看器（老板点 dwg 一片空白就是这个原因）。
+                    // 文件类别额外挂上「写入输入框 / 复制文件 / 打开位置」三个按钮。
+                    ...(kind === 'file'
+                      ? fileCardExtras(item)
+                      : {
+                          onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                          onPreviewDoc: (target, absHint) => { openDrawingPreview(absHint || target?.absPath || '', target) },
+                        }),
+                    onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
+                    onContextMenu: openContextMenu,
+                  })
+              return h('div', {
+                className: `dg-cardWrap dg-deliveredWrap${kind === 'file' ? ' dg-deliveredWrapFile' : ''}`,
+                key: item.relPath + ':wrap',
+                'data-gallery-referenced': '1',
+                draggable: false,
+                title: t('referencedHint') + '\n' + String(item.absPath ?? ''),
+              }, [
+                inner,
+                h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t('referencedBadge')),
               ])
             })),
           ])
@@ -13539,10 +14246,12 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           }, [
             marqueeNode,
             deliveredSectionNode,
+            referencedSectionNode,
             (visibleItems.length > 0
 
               ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}${kind === 'media' ? ' dg-mediaGrid' : ''}`, key: 'grid' }, kind === 'media' ? mediaGridChildren : gridChildren)
-              : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
+              : (deliveredItems.length > 0 || referencedItems.length > 0) ? null
+                : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
 
             data.scan.capped
               ? h('div', { className: 'dg-more', key: 'capped' }, t('capped'))
@@ -13640,6 +14349,182 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       // 查看器作为覆盖层叠在网格上：网格保持挂载，滚动位置不丢
       // 用 viewer.list（打开时记录的快照），不用全局 items：
       // 分组视图下卡片来自组内文件，与当前页的扁平 items 不是同一个集合。
+      /** 图纸浮层拖动平移：只在放大后生效，左键拖动（100% 时留给点击）。 */
+      const onDrawingPointerDown = (event) => {
+        if (drawingZoomRef.current <= 1) return
+        if (event.button !== 0) return
+        // 只掐冒泡，不 preventDefault：取消 pointerdown 有可能连带吞掉 dblclick，
+        // 而放大态还要靠双击复位。原生图片拖拽已用 -webkit-user-drag:none 关掉。
+        event.stopPropagation()
+        const node = drawingBodyRef.current
+        if (node === null) return
+        drawingDragRef.current = {
+          x: event.clientX,
+          y: event.clientY,
+          sx: node.scrollLeft,
+          sy: node.scrollTop,
+        }
+        try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
+        setDrawingDragging(true)
+      }
+      const onDrawingPointerMove = (event) => {
+        const drag = drawingDragRef.current
+        if (drag === null) return
+        const node = drawingBodyRef.current
+        if (node === null) return
+        // 拖动就是在拖滚动条：内容比容器大多少就滚多少，边界由浏览器管
+        node.scrollLeft = drag.sx - (event.clientX - drag.x)
+        node.scrollTop = drag.sy - (event.clientY - drag.y)
+      }
+      const endDrawingDrag = () => {
+        if (drawingDragRef.current === null) return
+        drawingDragRef.current = null
+        setDrawingDragging(false)
+      }
+      /** 双击：放大态回 100%；100% 时以光标为中心放大到 2 倍。 */
+      const onDrawingDoubleClick = (event) => {
+        const node = drawingBodyRef.current
+        if (node === null) return
+        if (drawingZoomRef.current > 1) { resetDrawingView(); return }
+        const rect = node.getBoundingClientRect()
+        zoomDrawingTo(2, event.clientX - rect.left, event.clientY - rect.top)
+      }
+      /** 头部 ± 按钮：以可视区中心为锚点缩放，比按光标稳，按钮本来就不在图上。 */
+      const stepDrawingZoom = (direction) => {
+        const node = drawingBodyRef.current
+        const ax = node === null ? 0 : node.clientWidth / 2
+        const ay = node === null ? 0 : node.clientHeight / 2
+        zoomDrawingTo(drawingZoomRef.current * (direction > 0 ? 1.5 : 1 / 1.5), ax, ay)
+      }
+
+      const drawingLayer = drawingPreview === null
+        ? null
+        : h('div', {
+            className: 'dg-drawingLayer',
+            key: 'drawingLayer',
+            'data-gallery-drawing': drawingPreview.status,
+            onClick: (event) => { if (event.target === event.currentTarget) closeDrawingPreview() },
+          }, [
+            h('div', { className: 'dg-drawingPanel', key: 'panel' }, [
+              h('div', { className: 'dg-drawingHead', key: 'head' }, [
+                h('span', { className: 'dg-drawingTitle', key: 'title' }, drawingPreview.title),
+                drawingPreview.status === 'ready'
+                  ? h('span', { className: 'dg-drawingZoomBox', key: 'zoombox' }, [
+                      h('button', {
+                        type: 'button',
+                        className: 'dg-btn',
+                        key: 'out',
+                        title: t('drawingZoomOut'),
+                        'aria-label': t('drawingZoomOut'),
+                        disabled: drawingZoom <= 1,
+                        onClick: () => stepDrawingZoom(-1),
+                      }, '−'),
+                      h('button', {
+                        type: 'button',
+                        className: 'dg-btn dg-drawingZoomVal',
+                        key: 'val',
+                        title: t('drawingZoomReset'),
+                        'data-gallery-drawing-zoom': drawingZoom,
+                        onClick: resetDrawingView,
+                      }, Math.round(drawingZoom * 100) + '%'),
+                      h('button', {
+                        type: 'button',
+                        className: 'dg-btn',
+                        key: 'in',
+                        title: t('drawingZoomIn'),
+                        'aria-label': t('drawingZoomIn'),
+                        disabled: drawingZoom >= DRAWING_MAX_ZOOM,
+                        onClick: () => stepDrawingZoom(1),
+                      }, '+'),
+                    ])
+                  : null,
+                drawingPreview.status === 'loading'
+                  ? h('span', { className: 'dg-drawingState', key: 'state' },
+                      t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading'))
+                  : (drawingPreview.mode === 'pdf' && Number(drawingPreview.total) > 1
+                      ? h('span', { className: 'dg-drawingState', key: 'state' },
+                          format(t('docPreviewPages'), {
+                            shown: (drawingPreview.urls || []).length,
+                            total: drawingPreview.total,
+                          }))
+                      : null),
+                h('button', {
+                  type: 'button',
+                  className: 'dg-btn',
+                  key: 'close',
+                  title: t('close'),
+                  onClick: closeDrawingPreview,
+                }, '✕'),
+              ]),
+              h('div', {
+                className: 'dg-drawingBody',
+                key: 'body',
+                ref: drawingBodyRef,
+                'data-gallery-drawing-zoom': drawingZoom,
+                style: {
+                  // 始终可滚：放大是靠内容尺寸变大实现的，滚动就是平移
+                  overflow: 'auto',
+                  // 100% 时居中好看；放大后必须从左上角起排，否则 flex 居中会让
+                  // 图的左/上边缘滚不到（经典 flex + overflow 塌陷）。
+                  alignItems: drawingZoom > 1 ? 'flex-start' : 'center',
+                  justifyContent: drawingZoom > 1 ? 'flex-start' : 'center',
+                  cursor: drawingZoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default',
+                  touchAction: 'none',
+                },
+                onPointerDown: drawingPreview.status === 'ready' ? onDrawingPointerDown : undefined,
+                onPointerMove: drawingPreview.status === 'ready' ? onDrawingPointerMove : undefined,
+                onPointerUp: drawingPreview.status === 'ready' ? endDrawingDrag : undefined,
+                onPointerLeave: drawingPreview.status === 'ready' ? endDrawingDrag : undefined,
+                onPointerCancel: drawingPreview.status === 'ready' ? endDrawingDrag : undefined,
+                onDoubleClick: drawingPreview.status === 'ready' ? onDrawingDoubleClick : undefined,
+              },
+                drawingPreview.status === 'ready'
+                  ? h('div', {
+                      className: 'dg-drawingStage',
+                      key: 'stage',
+                      style: {
+                        // 放大 = 把布局尺寸按倍率胀大，浏览器按新尺寸重新绘制矢量内容。
+                        // 不用 transform：那是把光栅化结果拉大，倍数一高线条就成块。
+                        width: drawingPreview.mode === 'text' ? '100%' : (drawingZoom * 100) + '%',
+                        // 单图按比例同时撑高，才能整幅「适应窗口」；PDF 页面栈高度交给内容，
+                        // 否则每页被按比例拉高会和页面自身宽高比打架。
+                        ...(drawingPreview.mode === 'pdf' || drawingPreview.mode === 'text'
+                          ? { height: 'auto' }
+                          : { height: (drawingZoom * 100) + '%' }),
+                      },
+                    },
+                      drawingPreview.mode === 'text'
+                        ? h('pre', {
+                            className: 'dg-drawingText',
+                            key: 'text',
+                            style: { fontSize: Math.round(13 * drawingZoom) + 'px' },
+                          }, String(drawingPreview.text ?? ''))
+                        : drawingPreview.mode === 'pdf'
+                          ? h('div', { className: 'dg-drawingPages', key: 'pages' },
+                              (drawingPreview.urls || []).map((url, index) => h('img', {
+                                className: 'dg-drawingPage',
+                                key: 'page-' + index,
+                                src: url,
+                                alt: drawingPreview.title + ' · ' + String(index + 1),
+                                draggable: false,
+                              })))
+                          : h('img', {
+                            className: 'dg-drawingImg',
+                            key: 'img',
+                            src: (drawingPreview.urls || [])[0],
+                            alt: drawingPreview.title,
+                            draggable: false,
+                          }))
+                  : h('div', { className: 'dg-drawingHint', key: 'hint' },
+                      drawingPreview.status === 'loading'
+                        ? t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading')
+                        : drawingPreview.message),
+                drawingPreview.status === 'ready'
+                  ? h('div', { className: 'dg-drawingTip', key: 'tip' }, t('drawingZoomTip'))
+                  : null),
+            ]),
+          ])
+
       const viewerLayer = viewer !== null && Array.isArray(viewer.list) && viewer.list.length > 0
         ? h('div', {
             className: 'dg-viewerLayer',
@@ -13982,15 +14867,20 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     },
                   }
                 : {}),
-              // v1.6.8：交付项在产出根之外 —— 删除 / 隐藏 / 定位 / 复制文件本体 /
-              // 改标签都会打到技能目录里的原文件，一律屏蔽；只留查看原图 / 写进输入框 / 粘贴。
+              // 引用资料在产出根之外，删除 / 隐藏 / 改标签一律屏蔽；本次产出不在此列。
+              // 复制文件本体（写系统剪贴板）与打开所在位置（资源管理器定位）是只读操作，
+              // 继续开放；两者仍由 Host 按本次交付白名单解析，前端不拼路径。
               // 标记（批注 / 区域标记）在查看器里做，走 marks 按 relPath 落盘，不碰原文件。
               ...(ctxMenu.isDelivery === true
                 ? {
                     onHide: undefined,
-                    onReveal: undefined,
-                    onCopyFile: undefined,
                     onDelete: undefined,
+                    onEditLabel: undefined,
+                    onResetLabel: undefined,
+                  }
+                : {}),
+              ...(ctxMenu.outsideRoot === true && ctxMenu.isDelivery !== true
+                ? {
                     onEditLabel: undefined,
                     onResetLabel: undefined,
                   }
@@ -14088,6 +14978,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         legend,
         body,
         pager,
+        drawingLayer,
         viewerLayer,
         mediaLayer,
         settingsLayer,

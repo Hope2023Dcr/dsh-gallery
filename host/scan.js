@@ -7,15 +7,43 @@
 import { promises as fsp, readFileSync, statSync, createReadStream, openSync, readSync, closeSync } from 'node:fs'
 import path from 'node:path'
 import { ASSET_CATEGORY, classifyAsset } from './classify.js'
-import { BASH_TOOLS, DEFAULT_SESSIONS_DIR, DSH_HOME, OUTPUT_TOOLS, VIDEO_EXTS, VIEW_IMAGE_EXTS, VIEW_TOOLS } from './constants.js'
+import { AUDIO_EXTS, BASH_TOOLS, DEFAULT_SESSIONS_DIR, DSH_HOME, MACHINE_FILE_EXTS, OUTPUT_TOOLS, VIDEO_EXTS, VIEW_IMAGE_EXTS, VIEW_TOOLS } from './constants.js'
 import { isInside, measureImage, readHead } from './fsutil.js'
 import { buildGroups, buildRootSessionResolver } from './groups.js'
-import { collectAbsolutePaths, findSubSessionLogs, locateSessionDir, readSessionLogText } from './session.js'
+import { collectAbsolutePaths, findSubSessionLogs, locateSessionDir, readSessionLogHead, readSessionLogText } from './session.js'
 import { readHiddenList, readHiddenSessions, resolveOptions } from './settings.js'
 import { readLabels, LABEL_CATEGORIES } from './labels.js'
 import { readFrames } from './frames.js'
 import { buildSessionIndex, readSessionStates, sessionIndexCacheFileFor } from './session-index.js'
 import { rememberDeliveryPaths } from './media.js'
+import { getCachedSize, initSizeCache, maybeFlushSizeCache, setCachedSize } from './size-cache.js'
+
+/**
+ * 会话日志切行缓存（v1.7.0）。
+ *
+ * 一份 5MB 日志会被七八个提取器各切一遍行：资产表、交付、命令目录、结果媒体、
+ * 松媒体证据、分叉边界……每次 split 都是十几毫秒，加起来比真正的解析还贵。
+ * 这里按「同一份文本对象」复用切行结果 —— 传进来的都是同一个字符串变量，
+ * 取用时是引用比较，不复制内容。
+ *
+ * 只留两条（主日志 + 子会话日志），够覆盖当前对话视图的调用形态；
+ * 多出来的会顶掉最老的一条，不会无限涨。
+ */
+const LINE_CACHE_MAX = 2
+const lineCache = new Map()
+
+export function linesOf(text) {
+  if (typeof text !== 'string' || text === '') return []
+  const hit = lineCache.get(text)
+  if (hit !== undefined) return hit
+  const lines = text.split('\n')
+  if (lineCache.size >= LINE_CACHE_MAX) {
+    const oldest = lineCache.keys().next()
+    if (!oldest.done) lineCache.delete(oldest.value)
+  }
+  lineCache.set(text, lines)
+  return lines
+}
 
 /**
  * v0.14.7：相对路径的父目录（统一小写；空串表示文件直接躺在 root 下）。
@@ -109,7 +137,7 @@ export function extractAssetInfo(logText, sessionStartMs = 0) {
     return assets.get(abs)
   }
 
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '') continue
     // 快速预筛：只处理含 tool/call 的行，避免全量 JSON.parse
     if (!line.includes('tool/call')) continue
@@ -201,7 +229,7 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
   const out = []
   const seen = new Map()
   if (typeof logText !== 'string' || logText === '') return out
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (!line.includes('deliverables/presented')) continue
     let rec
     try { rec = JSON.parse(line) } catch { continue }
@@ -271,6 +299,217 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
 }
 
 const DELIVERY_MEDIA_EXTS = new Set([...VIEW_IMAGE_EXTS, ...VIDEO_EXTS, '.m4a', '.wav', '.mp3', '.aac', '.flac', '.ogg', '.wma'])
+
+// 2026-12-03：写文件过程中的临时页，不是产出（.tmp 是老板实测那张噪音的来源）。
+const TEMP_FILE_EXTS = new Set(['.tmp', '.temp', '.part', '.partial', '.crdownload', '.download', '.filepart'])
+
+/**
+ * 2026-12-02：把「本次产出」和「Agent 读过的引用」彻底分开。
+ *
+ * 分类口径（不再只看 present、也不再只看固定扫描根）：
+ *   ① write/edit/present/命令生成  → 本次产出（origin=produced）
+ *   ② 只被 read_image 读过、没有写出证据 → 引用资料（origin=reference）
+ *   ③ 会话实际用过的工作目录里、会话开始后新增且不属于②的文件 → 本次产出
+ *
+ * 只在产出根之外生效；根内文件仍走原来的扫描链，避免重复。
+ */
+const SESSION_OUTSIDE_SKIP_DIRS = new Set([
+  'node_modules', '.git', '.dsh', '__pycache__', '$RECYCLE.BIN',
+  'System Volume Information', 'venv', '.venv', 'AppData',
+])
+const SESSION_OUTSIDE_MAX = 400
+
+function describeOutsideAsset(abs, meta = {}) {
+  if (typeof abs !== 'string' || abs === '') return null
+  let st
+  try { st = statSync(abs) } catch { return null }
+  if (!st.isFile() || st.size <= 0) return null
+  const presentedAt = Number(meta.presentedAt) || 0
+  if (meta.allowOld !== true && presentedAt === 0 && Number(meta.sessionStartMs) > 0 && st.mtimeMs < meta.sessionStartMs) return null
+  const ext = path.extname(abs).toLowerCase()
+  if (ext === '') return null
+  // 2026-12-03：工具落盘中间页不是产出。
+  // 老板实测「本次产出」第一张是 18cf6cb5-….tmp（工具写文件的临时页，present 顺手带上来的），
+  // 出现在资产台既无用又难解释。按扩展名过滤即可 —— 不按「Temp 目录」判，
+  // 那会把测试夹具和「真的在临时目录里干活」的对话一并误杀。
+  if (TEMP_FILE_EXTS.has(ext)) return null
+  // 2026-12-03 老板拍板：机器文件不进资产台（宿主侧统一闸门，交付/引用/全局分组都吃到）。
+  if (MACHINE_FILE_EXTS.has(ext)) return null
+  const isVideo = VIDEO_EXTS.includes(ext)
+  const isAudio = AUDIO_EXTS.includes(ext)
+  const isImage = VIEW_IMAGE_EXTS.has(ext)
+  const mediaType = isVideo ? 'video' : isAudio ? 'audio' : isImage ? 'image' : 'file'
+  let width = null
+  let height = null
+  if (isImage) {
+    let fd = null
+    try {
+      fd = openSync(abs, 'r')
+      const head = Buffer.alloc(Math.min(65536, st.size))
+      readSync(fd, head, 0, head.length, 0)
+      const measured = measureImage(head, ext)
+      width = measured?.width ?? null
+      height = measured?.height ?? null
+    } catch { /* 读不到尺寸就留 null */ }
+    finally { if (fd !== null) { try { closeSync(fd) } catch {} } }
+  }
+  return {
+    absPath: abs,
+    relPath: '@@delivery@@' + encodeURIComponent(abs),
+    name: path.basename(abs),
+    extension: ext,
+    mediaType,
+    size: st.size,
+    mtime: st.mtimeMs,
+    width,
+    height,
+    presentedAt,
+    description: typeof meta.description === 'string' ? meta.description : '',
+    deliveryAbs: abs,
+    category: typeof meta.category === 'string' ? meta.category : 'intermediate',
+    origin: meta.origin === 'reference' ? 'reference' : 'produced',
+    outsideRoot: true,
+  }
+}
+
+export async function collectSessionOutsideAssets(logText, roots, sessionStartMs, presentedDeliveries = []) {
+  const produced = new Map()
+  const references = new Map()
+  const outside = (abs) => !roots.some((r) => isInside(r, abs))
+
+  const add = (target, abs, meta) => {
+    if (!outside(abs)) return
+    const key = abs.toLowerCase()
+    if (produced.has(key) || references.has(key)) return
+    const rec = describeOutsideAsset(abs, { sessionStartMs, ...meta })
+    if (rec !== null) target.set(key, rec)
+  }
+
+  for (const d of presentedDeliveries) {
+    add(produced, d.absPath, {
+      presentedAt: d.presentedAt || 0,
+      category: 'final',
+      description: d.description || '',
+      origin: 'produced',
+    })
+  }
+
+  // 脚本把输出路径写在 write/edit 的 content 里，或在 bash/ops_bash 命令行里；
+  // extractAssetInfo 只看结构化字段，读不到这一层。这里解析 arguments 后递归取字符串。
+  const RAW_OUT_RE = /[A-Za-z]:\\[^\s"'|&;<>()*?]+?\.(?:png|jpg|jpeg|webp|gif|bmp|avif|tif|tiff|mp4|webm|mov|m4v|mkv|avi|ogv|mp3|wav|m4a|aac|flac|ogg|oga|opus|wma|py|json|md|txt|csv|dxf|dwg|pdf|zip)/gi
+  const collectArgStrings = (value, out) => {
+    if (typeof value === 'string') { out.push(value); return }
+    if (Array.isArray(value)) { for (const v of value) collectArgStrings(v, out); return }
+    if (value !== null && typeof value === 'object') {
+      for (const v of Object.values(value)) collectArgStrings(v, out)
+    }
+  }
+  for (const line of linesOf(logText)) {
+    if (!line.includes('tool/call')) continue
+    let rec
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec?.type !== 'tool/call') continue
+    const name = rec?.data?.name
+    if (typeof name !== 'string') continue
+    if (!OUTPUT_TOOLS.has(name) && !BASH_TOOLS.has(name)) continue
+    if (name === 'present') continue
+    let args
+    try { args = JSON.parse(rec.data.arguments) } catch { continue }
+    const strings = []
+    collectArgStrings(args, strings)
+    for (const text of strings) {
+      for (const m of text.matchAll(RAW_OUT_RE)) {
+        let abs
+        try { abs = path.resolve(m[0]) } catch { continue }
+        add(produced, abs, { category: 'intermediate', origin: 'produced' })
+      }
+    }
+  }
+
+  for (const [abs, info] of extractAssetInfo(logText, sessionStartMs)) {
+    if (info.presented === true || info.written === true || info.bashMentioned === true) {
+      add(produced, abs, {
+        presentedAt: info.presented === true ? (info.lastMs || 0) : 0,
+        category: info.presented === true ? 'final' : 'intermediate',
+        origin: 'produced',
+      })
+    } else if (info.viewed === true) {
+      add(references, abs, { category: 'input', origin: 'reference', allowOld: true })
+    }
+  }
+
+  // 工作目录来自：会话 cwd、命令 cd 过的目录、已识别产物的父目录。
+  const workDirs = new Map()
+  const rememberDir = (dir, at = 0, fromCommand = false) => {
+    if (typeof dir !== 'string' || dir === '') return
+    let abs
+    try { abs = path.resolve(dir) } catch { return }
+    const key = abs.toLowerCase()
+    const prev = workDirs.get(key)
+    if (prev === undefined) workDirs.set(key, { dir: abs, at, fromCommand })
+    else if (fromCommand === true && prev.fromCommand === false) { prev.at = at; prev.fromCommand = true }
+  }
+  for (const line of linesOf(logText)) {
+    if (!line.includes('"type":"session"')) continue
+    let rec
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec?.type === 'session' && typeof rec.cwd === 'string' && rec.cwd !== '') rememberDir(rec.cwd, 0, false)
+    break
+  }
+  for (const { dir, at } of extractCommandWorkDirs(logText).values()) rememberDir(dir, at, true)
+  for (const abs of [...produced.keys(), ...references.keys()]) rememberDir(path.dirname(abs), 0, false)
+
+  let scanned = 0
+  for (const info of workDirs.values()) {
+    if (scanned >= SESSION_OUTSIDE_MAX * 3) break
+    const walk = async (cur, depth) => {
+      if (depth > 3) return
+      let ents
+      try { ents = await fsp.readdir(cur, { withFileTypes: true }) } catch { return }
+      for (const e of ents) {
+        if (scanned >= SESSION_OUTSIDE_MAX * 3) return
+        if (e.isDirectory()) {
+          if (!SESSION_OUTSIDE_SKIP_DIRS.has(e.name)) await walk(path.join(cur, e.name), depth + 1)
+          continue
+        }
+        if (!e.isFile()) continue
+        scanned += 1
+        const abs = path.join(cur, e.name)
+        if (!outside(abs)) continue
+        let st
+        try { st = await fsp.stat(abs) } catch { continue }
+        if (!st.isFile() || st.mtimeMs < sessionStartMs) continue
+        const key = abs.toLowerCase()
+        if (produced.has(key)) continue
+        // 2026-12-03 老板实测收紧（需求对齐：不是 agent 产出的文件不展示）。
+        // 老规则「工作目录里会话开始后新出现的文件一律算产出」是错的 ——
+        // 他会在 agent 干活的同时自己在同一棵目录树里渲染 / 拷素材
+        // （实测 WeightMap、材质贴图刷出 107 张「过程稿」，日志里零提及）。
+        // 收紧后：
+        //   ① 命令 cd 过的目录 → 只认命令时间窗内真实写出的文件（脚本当场产出）；
+        //   ② 会话 cwd / 产物父目录 → 只把「agent 亲自读过」的文件升级为产出
+        //     （read_image 自检证据，如脚本按输入名拼输出名的
+        //     叙续面店-测试_标准中餐_通道900.png），其余一律不收；
+        //   ③ 会话开始前就存在的老参考图仍归引用资料。
+        if (info.fromCommand === true) {
+          if (Math.abs(st.mtimeMs - info.at) > RESULT_MEDIA_WINDOW_MS) continue
+          references.delete(key)
+          add(produced, abs, { category: 'intermediate', origin: 'produced' })
+        } else {
+          if (!references.has(key)) continue
+          references.delete(key)
+          add(produced, abs, { category: 'intermediate', origin: 'produced' })
+        }
+      }
+    }
+    await walk(info.dir, 0)
+  }
+
+  const asList = (map) => [...map.values()]
+    .sort((a, b) => Math.max(b.presentedAt || 0, b.mtime) - Math.max(a.presentedAt || 0, a.mtime))
+    .slice(0, SESSION_OUTSIDE_MAX)
+  return { produced: asList(produced), references: asList(references) }
+}
 /**
  * 解析宿主「分叉会话」的继承边界（2026-11-24）。
  *
@@ -285,9 +524,12 @@ const DELIVERY_MEDIA_EXTS = new Set([...VIEW_IMAGE_EXTS, ...VIDEO_EXTS, '.m4a', 
 export function parseForkBoundary(logText) {
   const result = { isFork: false, forkAtMs: 0 }
   if (typeof logText !== 'string' || logText === '') return result
+  // v1.7.0：isFork 必须有 end-seed 收尾记录。先用一次子串搜索否掉绝大多数会话，
+  // 省掉整份日志切行 + 逐行 JSON.parse（5MB 日志约 15ms，每个非分叉对话都会白付）。
+  if (!logText.includes('end-seed')) return result
   let isSeeded = false
   let forkAtMs = 0
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '') continue
     if (!isSeeded && line.includes('"session"')) {
       try {
@@ -335,10 +577,31 @@ export async function findForkedChildren(sessionsDir, parentSessionId, parentLog
   if (ownDir === null) return result
   const groupDir = path.dirname(ownDir)
 
+  // v1.7.0：先把候选筛出来，再决定要不要算主线指纹。
+  // 原实现无条件先遍历整份主线日志（5MB、几千行 JSON.parse）建指纹，
+  // 然后才去目录里比对 —— 绝大多数对话根本没有分叉子会话，
+  // 这一步纯属白烧（实测占当前对话视图 5% 以上）。现在零候选就直接返回。
+  let entries
+  try { entries = await fsp.readdir(groupDir, { withFileTypes: true }) } catch { return result }
+  const candidates = []
+  for (const dirent of entries) {
+    if (!dirent.isDirectory() || dirent.name === path.basename(ownDir)) continue
+    const logPath = path.join(groupDir, dirent.name, 'session.v4.jsonl.zstd')
+    // 先只读开头：isFork 的必要条件是首行 isSeeded === true（见 parseForkBoundary），
+    // 不满足的会话不可能分叉出去，没必要把整份日志解压出来逐行 JSON.parse。
+    const headText = await readSessionLogHead(logPath)
+    if (headText === '') continue
+    let head = null
+    try { head = JSON.parse(linesOf(headText)[0]) } catch { continue }
+    if (head?.isSeeded !== true && head?.parentSession !== parentSessionId) continue
+    candidates.push({ logPath, head })
+  }
+  if (candidates.length === 0) return result
+
   // 主线日志的 (seq,type,time) 指纹。只比 seq / 类型 / 时间，不比内容，
   // 宿主复制日志时这三项是逐条保留的（实测 2210 条全中）。
   const parentFp = new Map()
-  for (const line of parentLogText.split('\n')) {
+  for (const line of linesOf(parentLogText)) {
     if (line === '') continue
     let o
     try { o = JSON.parse(line) } catch { continue }
@@ -346,15 +609,9 @@ export async function findForkedChildren(sessionsDir, parentSessionId, parentLog
   }
   if (parentFp.size < 10) return result
 
-  let entries
-  try { entries = await fsp.readdir(groupDir, { withFileTypes: true }) } catch { return result }
-  for (const dirent of entries) {
-    if (!dirent.isDirectory() || dirent.name === path.basename(ownDir)) continue
-    const logPath = path.join(groupDir, dirent.name, 'session.v4.jsonl.zstd')
+  for (const { logPath, head } of candidates) {
     const text = await readSessionLogText(logPath)
     if (text === '') continue
-    let head = null
-    try { head = JSON.parse(text.split('\n')[0]) } catch { continue }
     const fork = parseForkBoundary(text)
     if (!fork.isFork) continue
 
@@ -365,7 +622,7 @@ export async function findForkedChildren(sessionsDir, parentSessionId, parentLog
       // 继承段（forkAtMs 之前）的记录应与主线逐条一致
       let same = 0
       let total = 0
-      for (const line of text.split('\n')) {
+      for (const line of linesOf(text)) {
         if (line === '') continue
         let o
         try { o = JSON.parse(line) } catch { continue }
@@ -383,7 +640,7 @@ export async function findForkedChildren(sessionsDir, parentSessionId, parentLog
     // 分叉点之前 → inheritedPaths（从主线带走，主线标「共享」）。
     const paths = new Set()
     const inheritedPaths = new Set()
-    for (const line of text.split('\n')) {
+    for (const line of linesOf(text)) {
       if (line === '' || !line.includes('tool/call')) continue
       let o
       try { o = JSON.parse(line) } catch { continue }
@@ -435,7 +692,7 @@ export function extractCommandMediaDirs(logText) {
   if (typeof logText !== 'string' || logText === '') return dirs
   const MEDIA_GLOB = /\*\.(mp4|webm|mov|m4v|mkv|avi|ogv|mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)\b/i
   const CD_RE = /\bcd\s+["']?([A-Za-z]:[\\/][^"'\s;|&]+)["']?/g
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '' || !line.includes('tool/call')) continue
     let record
     try { record = JSON.parse(line) } catch { continue }
@@ -485,7 +742,7 @@ export function extractCommandWorkDirs(logText) {
   if (typeof logText !== 'string' || logText === '') return dirs
   const CD_RE = /\bcd\s+["']?([A-Za-z]:[\\/][^"'\s;|&]+|\/[A-Za-z][\\/][^"'\s;|&]+)["']?/g
   const MEDIA_HINT = /\b(?:render|finalize|ffmpeg|compose|output|outputs|video)\b|\.mp4\b|\.mov\b|\.webm\b|视频|渲染/i
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '' || !line.includes('tool/call')) continue
     let record
     try { record = JSON.parse(line) } catch { continue }
@@ -543,7 +800,7 @@ export function extractResultMediaFiles(logText) {
 
   // 第一遍：命令类调用的 callId → 命令时刻。把结果文本的范围钉死在「命令执行」上。
   const calls = new Map()
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '' || !line.includes('tool/call')) continue
     let record
     try { record = JSON.parse(line) } catch { continue }
@@ -561,7 +818,7 @@ export function extractResultMediaFiles(logText) {
   }
 
   // 第二遍：只处理能关联到命令调用的 tool/result。
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '' || !line.includes('tool/result')) continue
     let record
     try { record = JSON.parse(line) } catch { continue }
@@ -716,7 +973,7 @@ export function extractLooseMediaEvidence(logText) {
   const ABS_PATH = /[A-Za-z]:[\\/][^\s"'|&;<>()*?]+/g
 
   const calls = new Map()
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '' || !line.includes('tool/call')) continue
     let record
     try { record = JSON.parse(line) } catch { continue }
@@ -727,7 +984,7 @@ export function extractLooseMediaEvidence(logText) {
   }
   if (calls.size === 0) return rows
 
-  for (const line of logText.split('\n')) {
+  for (const line of linesOf(logText)) {
     if (line === '' || !line.includes('tool/result')) continue
     let record
     try { record = JSON.parse(line) } catch { continue }
@@ -780,7 +1037,7 @@ export function extractLooseMediaEvidence(logText) {
 
 export function parseSessionStartMs(logText) {
   if (typeof logText !== 'string' || logText === '') return 0
-  const firstLine = logText.split('\n')[0]
+  const firstLine = linesOf(logText)[0]
   try {
     const first = JSON.parse(firstLine)
     return typeof first?.createdAt === 'number' ? first.createdAt : 0
@@ -827,6 +1084,97 @@ export function extractOutputPaths(logText) {
  * @returns { ok, reason, taskDirs, paths, relPaths }
  */
 
+/** 2026-12-03：单次扫描最多把多少个「对话根外目录」当虚拟根扫（防日志里目录爆炸）。 */
+const MAX_OUTSIDE_DIRS = 12
+
+/**
+ * 2026-12-03「对话即根」：产出根外的某个目录能不能当虚拟根扫。
+ *
+ * 老板的心智模型是「不预设固定路径，资产跟着对话走」，所以本对话真正干过活的
+ * 根外目录必须参与扫描；但**宁可少扫也不能乱扫** —— 系统目录、依赖目录、
+ * DSH 自身运行数据一旦卷进来，资产台会被几千个无关文件灌满。
+ * 层级少于 2 段（盘根、C:/Users 这种）同样拒绝：那是「整个盘」不是「一个工作目录」。
+ */
+export function isScannableOutsideDir(dir, roots) {
+  let abs = ''
+  try { abs = path.resolve(String(dir)) } catch { return false }
+  const norm = abs.replace(/\\/g, '/').toLowerCase()
+  const segs = norm.split('/').filter((s) => s !== '' && s !== ':')
+  // 至少「盘:/目录/子目录」三层：C:/、C:/Users 这种是「整个盘 / 一堆人的家目录」，不是工作目录
+  if (segs.length < 3) return false
+  // 用户家目录本身不扫（里面的子目录才可能是工作区）
+  if (/^[a-z]:\/users\/[^/]+$/.test(norm)) return false
+  for (const r of roots ?? []) {
+    // 已经在扫描根内 → 正规 BFS 会扫到，不必再当虚拟根（否则同一文件进两次）
+    if (isInside(path.resolve(String(r)), abs)) return false
+  }
+  const banned = [
+    '/windows', '/program files', '/programdata', '/$recycle.bin',
+    '/appdata', '/node_modules', '/.git/', '/.dsh/', '/temp/', '/tmp/',
+    '/system volume information',
+    // 下载 / 桌面不是产出目录：会话在下载目录里读写几张图很常见，
+    // 一旦当虚拟根就会把整个下载目录里「会话开始之后」的东西全吸进来
+    // （实测 D:/Downloads 一次吸了 86 张贴图、模型预览，全标素材）。
+    '/downloads', '/desktop', '/下载', '/桌面',
+  ]
+  for (const b of banned) {
+    if (norm.includes(b)) return false
+  }
+  const base = path.basename(abs)
+  if (base.startsWith('.') && base !== '..') return false
+  try {
+    if (!statSync(abs).isDirectory()) return false
+  } catch {
+    return false
+  }
+  return true
+}
+
+/**
+ * 会话解析结果的进程内缓存（v1.7.0）。
+ *
+ * resolveSessionScope 每次都要把日志整份解压、再跑六七个提取器（实测 250ms 上下）。
+ * 日志没变的时候这个结果一个字都不会变，没有任何理由重算 ——
+ * 但「切回上一个对话」「全局视图顺带算当前会话」这两条路径一直在重复付这笔钱。
+ *
+ * 键 = 日志路径 + mtime + size + 产出根集合：
+ * 日志一变（当前对话正在聊）就自然失效，不会给出陈旧结果。
+ * 只留 8 条，够覆盖「当前 + 最近几条」的来回切换。
+ *
+ * 命中时返回深拷贝：调用方会往 categoryByRel 里补截帧标签、往 relPaths 里加派生条目，
+ * 直接给同一个对象会被后一轮污染。
+ */
+const SCOPE_CACHE_MAX = 8
+const scopeCache = new Map()
+
+function cloneScopeInfo(info) {
+  const kids = Array.isArray(info?.forkedChildren?.children) ? info.forkedChildren.children : null
+  return {
+    ...info,
+    taskDirs: [...(info.taskDirs ?? [])],
+    paths: [...(info.paths ?? [])],
+    relPaths: [...(info.relPaths ?? [])],
+    inheritedPaths: [...(info.inheritedPaths ?? [])],
+    inheritedRelPaths: [...(info.inheritedRelPaths ?? [])],
+    sessionDirs: [...(info.sessionDirs ?? [])],
+    sessionDirsAbs: [...(info.sessionDirsAbs ?? [])],
+    outsideDirsAbs: [...(info.outsideDirsAbs ?? [])],
+    presentedDeliveries: [...(info.presentedDeliveries ?? [])],
+    referencedDeliveries: [...(info.referencedDeliveries ?? [])],
+    categoryByRel: new Map(info.categoryByRel instanceof Map ? info.categoryByRel : []),
+    forkedChildren: kids === null
+      ? info.forkedChildren
+      : {
+        ...info.forkedChildren,
+        children: kids.map((k) => ({
+          ...k,
+          paths: [...(k?.paths ?? [])],
+          inheritedPaths: [...(k?.inheritedPaths ?? [])],
+        })),
+      },
+  }
+}
+
 export async function resolveSessionScope(config, sessionId, allRoots) {
   const opts = resolveOptions(config)
   const roots = Array.isArray(allRoots) && allRoots.length > 0 ? allRoots : opts.roots
@@ -835,12 +1183,26 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     : DEFAULT_SESSIONS_DIR
   const sessionDir = await locateSessionDir(sessionsDir, sessionId)
   if (sessionDir === null) {
-    return { ok: false, reason: 'session-not-found', taskDirs: [], paths: [], relPaths: [], subSessions: 0 }
+    return { ok: false, reason: 'session-not-found', taskDirs: [], paths: [], relPaths: [], outsideDirsAbs: [], subSessions: 0 }
   }
   const logPath = path.join(sessionDir, 'session.v4.jsonl.zstd')
+  // 先 stat 一次：既用于缓存键，也用来在命中时直接跳过整份解压
+  let logStat = null
+  try { logStat = statSync(logPath) } catch { logStat = null }
+  const rootsKey = roots.map((r) => path.resolve(r).toLowerCase()).join('|')
+  const cacheKey = logStat === null ? '' : `${logPath}|${logStat.mtimeMs}|${logStat.size}|${rootsKey}`
+  if (cacheKey !== '') {
+    const cached = scopeCache.get(cacheKey)
+    if (cached !== undefined) {
+      // LRU：命中的挪到队尾
+      scopeCache.delete(cacheKey)
+      scopeCache.set(cacheKey, cached)
+      return cloneScopeInfo(cached)
+    }
+  }
   const logText = await readSessionLogText(logPath)
   if (logText === '') {
-    return { ok: false, reason: 'log-empty', taskDirs: [], paths: [], relPaths: [], subSessions: 0 }
+    return { ok: false, reason: 'log-empty', taskDirs: [], paths: [], relPaths: [], outsideDirsAbs: [], subSessions: 0 }
   }
   // 会话开始时间：用于区分「用户素材」与「会话期间产出」
   const createdAtMs = parseSessionStartMs(logText)
@@ -924,6 +1286,12 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
   await mergeCommandWorkMedia(logText)
   // v1.6.8：本会话 present 过、但落在产出根之外的媒体（对话交付，只读引用）。
   const presentedDeliveries = extractPresentedDeliveries(logText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)
+  let outsideAssets = await collectSessionOutsideAssets(logText, roots, sessionStartMs, presentedDeliveries)
+  const mergeOutside = (target, list) => {
+    for (const d of list) {
+      if (!target.some((x) => x.absPath.toLowerCase() === d.absPath.toLowerCase())) target.push(d)
+    }
+  }
 
   // 修法 C：合并所有子会话（子智能体）的产出路径
   const subLogs = await findSubSessionLogs(sessionsDir, sessionId)
@@ -932,9 +1300,13 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     if (subText === '') continue
     await mergeResultMedia(subText)
     await mergeCommandWorkMedia(subText)
-    for (const d of extractPresentedDeliveries(subText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)) {
+    const subPresented = extractPresentedDeliveries(subText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)
+    for (const d of subPresented) {
       if (!presentedDeliveries.some((x) => x.absPath.toLowerCase() === d.absPath.toLowerCase())) presentedDeliveries.push(d)
     }
+    const subOutside = await collectSessionOutsideAssets(subText, roots, sessionStartMs, subPresented)
+    mergeOutside(outsideAssets.produced, subOutside.produced)
+    mergeOutside(outsideAssets.references, subOutside.references)
     for (const [abs, info] of extractAssetInfo(subText, sessionStartMs)) {
       const existing = allAssets.get(abs)
       if (existing) {
@@ -1028,7 +1400,51 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     sessionDirsAbs.add(absDir)
   }
 
-  return {
+  /**
+   * 2026-12-03「对话即根」：本对话在产出根外真正干过活的目录。
+   *
+   * 原来只有 roots 内的目录参与扫描，根外的文件只能靠日志里 present/write 的
+   * **精确路径**单条收录 —— 手动拷进产出目录的图没有日志证据，于是永远不显示
+   * （老板 19:15 实测报的正是这个）。这里把这些目录收集出来交给 scanGallery
+   * 当虚拟根小范围扫一遍：目录里**会话开始之后**新出现的文件按素材收录，
+   * 老文件照旧不掺进来（沿用同目录放宽的时间门槛）。
+   */
+  const outsideDirsAbs = []
+  {
+    const seen = new Set()
+    const pool = []
+    const consider = (absFile) => {
+      let dir = ''
+      try { dir = path.dirname(path.resolve(String(absFile))) } catch { return }
+      const key = dir.toLowerCase()
+      if (seen.has(key)) return
+      seen.add(key)
+      if (!isScannableOutsideDir(dir, roots)) return
+      pool.push(dir)
+    }
+    for (const d of outsideAssets.produced) consider(d?.absPath)
+    for (const d of outsideAssets.references) consider(d?.absPath)
+    // 命令工作目录（cd 到某处跑的脚本）：同样可能在那里产出文件
+    for (const absDir of commandMediaDirs.values()) {
+      let dir = ''
+      try { dir = path.resolve(String(absDir)) } catch { continue }
+      const key = dir.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (!isScannableOutsideDir(dir, roots)) continue
+      pool.push(dir)
+    }
+    // 去掉被别的候选包含的子目录：父目录的 BFS 会扫到它，留着只会让同一文件进两次
+    pool.sort((a, b) => a.length - b.length)
+    for (const dir of pool) {
+      const low = dir.toLowerCase()
+      if (outsideDirsAbs.some((kept) => low.startsWith(kept.toLowerCase() + path.sep))) continue
+      outsideDirsAbs.push(dir)
+      if (outsideDirsAbs.length >= MAX_OUTSIDE_DIRS) break
+    }
+  }
+
+  const finalResult = {
     ok: true,
     reason: 'ok',
     // 2026-11-24：分叉会话用分叉点当「会话开始」，同时掌管下面的放宽时间门槛
@@ -1045,10 +1461,23 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     categoryByRel,
     sessionDirs: [...sessionDirs],
     sessionDirsAbs: [...sessionDirsAbs],
-    // v1.6.8：present 给老板但落在产出根外的媒体，前端只读展示
-    presentedDeliveries,
+    // 2026-12-02：产出根外、但确属本对话的「本次产出」与「引用资料」分开下发
+    presentedDeliveries: outsideAssets.produced,
+    referencedDeliveries: outsideAssets.references,
+    // 2026-12-03：本对话在产出根外的「工作目录」，scanGallery 当虚拟根扫
+    outsideDirsAbs,
     subSessions: subLogs.length,
   }
+
+  // 日志没变 → 下一轮直接命中（键里带着 mtime/size，当前对话一有新事件就自动失效）
+  if (cacheKey !== '') {
+    if (scopeCache.size >= SCOPE_CACHE_MAX) {
+      const oldest = scopeCache.keys().next()
+      if (!oldest.done) scopeCache.delete(oldest.value)
+    }
+    scopeCache.set(cacheKey, finalResult)
+  }
+  return finalResult
 }
 
 /**
@@ -1085,6 +1514,16 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     || (isMedia && extraImageEx.has(e))
   )))
   const skipSet = new Set(opts.skipDirs)
+  /**
+   * 2026-12-02：交付项（产出根外）是否属于当前画廊类型。
+   * 直接复用 extSet —— 与资产根内条目同一份白名单，切到「文件 / 音视频」
+   * 视图时统计数字才不会混进图片。
+   */
+  const deliveryKindMatch = (d) => {
+    const ext = String(d?.extension ?? '').toLowerCase()
+    if (ext === '' || MACHINE_FILE_EXTS.has(ext)) return false
+    return extSet.has(ext)
+  }
 
   // 截帧登记（v0.14.3）：新截出来的 PNG 不在任何会话日志里，
   // 靠这份只读登记把它挂回产出它的对话，否则会掉进「历史资产」组。
@@ -1114,6 +1553,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   let sessionStartMs = 0
   // v1.6.8：当前对话的「对话交付」分区（产出根外的 present 媒体）
   let delivered = []
+  let referenced = []
   if (isSession) {
     scopeInfo = await resolveSessionScope(config, sessionId, opts.roots)
     sessionStartMs = Number(scopeInfo.sessionStartMs) || 0
@@ -1169,6 +1609,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
 
   // 会话索引：建立「文件 → 所属对话 + 分类」的映射，供全局按对话分组用
   delivered = Array.isArray(scopeInfo.presentedDeliveries) ? scopeInfo.presentedDeliveries : []
+  referenced = Array.isArray(scopeInfo.referencedDeliveries) ? scopeInfo.referencedDeliveries : []
 
   const sessionsDir = typeof config?.sessionsDir === 'string' && config.sessionsDir !== ''
     ? path.resolve(config.sessionsDir)
@@ -1312,6 +1753,13 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   // 2026-11-25：全局视图里「子会话（分叉）继承自主线」的资产绝对路径集合。
   // 分叉会话在资产台（全局视图）同样要看到「继承」角标，口径与当前对话视图一致。
   let globalCurrentInheritedAbsSet = null
+  // 2026-12-02：全局视图里本对话的「本次产出」（产出根外的 present / 脚本产物）。
+  // 只带这一份 —— 历史会话的交付项没扫，也不该扫；当前对话组要把它们算进去，
+  // 否则「这段对话只在根外产出」时，全局列表里整个组都不出现（老板实测）。
+  let globalCurrentDeliveries = []
+  // 2026-12-03「对话即根」：全局视图里当前对话在产出根外的工作目录。
+  // 全局也必须扫同一批目录，否则「当前对话组」比打开对话少几张，两边对不上账。
+  let globalCurrentOutsideDirs = []
   if (!isSession && sessionId !== '') {
     const current = await resolveSessionScope(config, sessionId, opts.roots)
     if (current.ok) {
@@ -1360,6 +1808,9 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       globalCurrentDirs = dirs
       globalCurrentExactRels = exactRels
       globalCurrentCategory = categoryByRel
+      globalCurrentDeliveries = Array.isArray(current.presentedDeliveries) ? current.presentedDeliveries : []
+      // 2026-12-03：同一批「对话根外工作目录」，全局当前对话组也要扫
+      globalCurrentOutsideDirs = Array.isArray(current.outsideDirsAbs) ? current.outsideDirsAbs : []
       // 会话索引里可能没有该会话（日志里没有落在扫描目录内的产出），
       // 这时组名会退化成 sessionId 前 8 位。frames.json 的登记带会话标题，补上。
       const indexed = sessionIndex?.get(sessionId) ?? null
@@ -1397,12 +1848,57 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   let anyRootExists = false
   const missingRoots = []
 
-  // 遍历所有扫描目录（多目录支持）
-  for (const rootDir of opts.roots) {
+  /**
+   * 2026-12-03「对话即根」：真实扫描根 + 本对话的虚拟根（产出根外的工作目录）。
+   *
+   * 虚拟根的 rootIndex 用负数，relKey 才不会和真实根撞车；virtual=true 的目录里
+   * 一律按「外部素材」收录 —— 整个目录就是本对话用过的，不必再查精确白名单，
+   * 但仍受「会话开始之后」这道时间门槛把关，一次只读不会吸进几百张历史图。
+   */
+  /**
+   * 2026-12-03：交付分区里已有的根外文件，虚拟根扫描必须跳过 ——
+   * 它们已经以「本次产出 / 引用资料」的身份单独列出来了，
+   * 再进主列表就是同一张图出现两遍（老板对账第一眼就会看到）。
+   */
+  const deliveredAbsSet = new Set()
+  for (const d of [...delivered, ...referenced, ...globalCurrentDeliveries]) {
+    const p = typeof d === 'string' ? d : d?.absPath
+    if (typeof p === 'string' && p !== '') {
+      try { deliveredAbsSet.add(path.resolve(p).toLowerCase()) } catch { /* 跳过 */ }
+    }
+  }
+
+  const scanRoots = opts.roots.map((dir, i) => ({ dir, index: i, virtual: false }))
+  // 2026-12-03：虚拟根目录清单要回传给宿主，让它挂 fs.watch ——
+  // 老板手动往对话产出目录里拷图 / 删图，必须即时反映到面板，不能等兜底轮询。
+  const outsideScanDirs = []
+  {
+    const virtualDirs = isSession
+      ? (Array.isArray(scopeInfo.outsideDirsAbs) ? scopeInfo.outsideDirsAbs : [])
+      : (Array.isArray(globalCurrentOutsideDirs) ? globalCurrentOutsideDirs : [])
+    let vIndex = 0
+    for (const dir of virtualDirs) {
+      let ok = false
+      try { ok = statSync(dir).isDirectory() } catch { ok = false }
+      if (!ok) continue
+      outsideScanDirs.push(dir)
+      scanRoots.push({ dir, index: -1 - vIndex, virtual: true })
+      vIndex += 1
+    }
+  }
+  // 虚拟根单独记账：它不属于「资产根」，扫爆了也不能顶掉正常根的预算
+  let virtualEntries = 0
+  const MAX_VIRTUAL_ENTRIES = 4000
+
+  // 遍历所有扫描目录（多目录支持 + 对话根外工作目录）
+  for (const scanRoot of scanRoots) {
+    const rootDir = scanRoot.dir
+    const isVirtual = scanRoot.virtual === true
     if (directories >= opts.maxDirectories || entries >= opts.maxEntries) {
       capped = true
       break
     }
+    if (isVirtual && virtualEntries >= MAX_VIRTUAL_ENTRIES) continue
     let rootOk = false
     try {
       const st = await fsp.stat(rootDir)
@@ -1411,10 +1907,11 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       rootOk = false
     }
     if (!rootOk) {
-      missingRoots.push(rootDir)
+      // 虚拟根是「对话用过的目录」，它不在了不算资产根缺失，别让面板报红
+      if (!isVirtual) missingRoots.push(rootDir)
       continue
     }
-    anyRootExists = true
+    if (!isVirtual) anyRootExists = true
 
     const dirQueue = [{ dir: rootDir, depth: 0 }]
     while (dirQueue.length > 0) {
@@ -1422,6 +1919,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         capped = true
         break
       }
+      if (isVirtual && virtualEntries >= MAX_VIRTUAL_ENTRIES) break
       const { dir, depth } = dirQueue.shift()
       directories += 1
       let dirents
@@ -1432,7 +1930,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       }
       for (const dirent of dirents) {
         entries += 1
-        if (entries >= opts.maxEntries) {
+        if (isVirtual) virtualEntries += 1
+        if (entries >= opts.maxEntries || (isVirtual && virtualEntries >= MAX_VIRTUAL_ENTRIES)) {
           capped = true
           break
         }
@@ -1447,12 +1946,17 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         if (!dirent.isFile()) continue
         const ext = path.extname(entryName).toLowerCase()
         if (!extSet.has(ext)) continue
+        // 2026-12-03：已经作为「本次产出 / 引用」单列的根外文件不再进主列表
+        if (isVirtual && deliveredAbsSet.has(path.resolve(fullPath).toLowerCase())) continue
         // 当前对话范围：按精确相对路径判定（支持根目录文件与多层子目录）
         const relPath = path.relative(rootDir, fullPath).split(path.sep).join('/')
         // 当前对话：精确路径白名单优先；不在白名单但落在「本对话用过的目录」里，
         // 视作外部放进来的素材放行（v0.14.7）。其它目录一律不进当前对话。
+        // 2026-12-03：虚拟根整个目录都是「本对话用过的」，直接放行。
         let looseDirHit = false
-        if (sessionRelSet !== null && !sessionRelSet.has(relPath.toLowerCase())) {
+        if (isVirtual) {
+          looseDirHit = true
+        } else if (sessionRelSet !== null && !sessionRelSet.has(relPath.toLowerCase())) {
           if (sessionDirSet === null || !sessionDirSet.has(parentDirOf(relPath))) continue
           looseDirHit = true
         }
@@ -1461,12 +1965,17 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         // 第一阶段只登记路径，stat 留到全部收集完再统一并发读（第一档性能优化）
         candidates.push({
           fullPath,
-          relPath,
+          // 2026-12-03：虚拟根的文件在产出根外，前端没有「相对某个根」的路径可用，
+          // 统一套交付前缀携带绝对路径 —— media / raw / preview 路由本来就认这个形态
+          // （v1.6.8 起交付卡片就是这么取图的），标签、隐藏的键也天然唯一、不会串味。
+          relPath: isVirtual ? '@@delivery@@' + encodeURIComponent(fullPath) : relPath,
+          absPath: isVirtual ? fullPath : undefined,
           entryName,
           rootDir,
-          rootIndex: opts.roots.indexOf(rootDir),
+          rootIndex: scanRoot.index,
           extension: ext,
           looseDirHit,
+          ...(isVirtual ? { virtual: true } : {}),
         })
       }
     }
@@ -1527,7 +2036,10 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     // 2026-11-24：继承资产照常走下面的过滤，只在返回条目上打 inherited 标记。
     // 2026-11-15：同目录放宽只收本对话期间新出现 / 改动的图；
     // 否则只读查一次图，就会把该目录里几百张历史图全算进这个新对话。
-    if (c.looseDirHit && !isFreshSince(stat, sessionStartMs)) return null
+    // 2026-12-03：虚拟根跟随「当前对话开始」—— 全局模式下 sessionStartMs 是 0，
+    // 要用 globalCurrentStartMs，否则这个门槛会把虚拟根的文件全部挡掉。
+    const freshBase = c.virtual ? (isSession ? sessionStartMs : globalCurrentStartMs) : sessionStartMs
+    if (c.looseDirHit && !isFreshSince(stat, freshBase)) return null
     if (stat.size <= 0 || stat.mtimeMs < cutoff) return null
     // 音视频：超过体积上限的直接跳过（视频可能几百 MB，列出来点开就卡）
     if (isMedia && stat.size > opts.maxMediaBytes) return null
@@ -1543,8 +2055,13 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       // 两个视图的同目录放宽判据都看它，不能只给 mtime 造成一边有一边没有。
       birthtimeMs: stat.birthtimeMs,
       extension: c.extension,
+      // 2026-12-03：虚拟根的绝对路径随条目下发 —— relPath 是交付前缀形态，
+      // 不能再拿它拼路径（拼出来的是假的），读尺寸 / 取图都以这里为准。
+      ...(c.absPath !== undefined ? { absPath: c.absPath } : {}),
       // v0.14.7：外部素材标记，扫描阶段据此给出「素材」标签
       ...(c.looseDirHit ? { externalAsset: true } : {}),
+      // 2026-12-03：来自「对话根外工作目录」的虚拟根，全局视图据此归到当前对话组
+      ...(c.virtual ? { virtualRoot: true } : {}),
       // 音视频区分「视频 / 音频」，客户端据此选 <video> 还是 <audio>
       ...(isMedia ? { mediaType: VIDEO_EXTS.includes(c.extension) ? 'video' : 'audio' } : {}),
       // 2026-11-24：分叉会话继承自主线的资产照常进主列表，只打标记供前端区分来源。
@@ -1572,7 +2089,9 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
 
   // 给每个条目附加「分类」和「所属对话」
   for (const item of matches) {
-    const abs = path.join(item.rootDir, ...item.relPath.split('/'))
+    const abs = item.absPath !== undefined
+      ? String(item.absPath)
+      : path.join(item.rootDir, ...item.relPath.split('/'))
     const frame = frameByRel.get(item.relPath.toLowerCase())
     // 帧 / 遮罩来源元数据透传到卡片 / 反馈篮，草稿里才能写清来源。
     // 遮罩是「由某张原图的框选区域生成」的新资产（kind:'mask'），
@@ -1679,6 +2198,19 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       // 手动改过的标签在下面仍然优先覆盖，刷新/重扫/重启都不回退。
       item.category = categoryForSessionAsset(autoCategory, item.externalAsset)
       item.sessionId = sessionId
+    } else if (item.virtualRoot === true) {
+      // 2026-12-03「对话即根」：本对话在产出根外的工作目录里新出现的文件。日志里
+      // 没有它的影子（老板手动拷进去的素材），一律归当前对话组、标素材 ——
+      // 与打开这个对话看到的分类完全一致，两边对账不会差一张。
+      item.category = ASSET_CATEGORY.INPUT
+      item.externalAsset = true
+      item.sessionId = currentRootSid
+      item.sessionTitle = currentRootMeta?.title ?? ''
+      item.sessionCreatedAt = currentRootMeta?.createdAt ?? 0
+      // 这些文件可能也被历史对话记录过（同一张图被几个会话 present），
+      // 那样 refs 里已经有别人、且 length>1，buildGroups 只认 refs、忽略
+      // item.sessionId —— 当前对话组就少这几张。把本对话补进归属表才对得上账。
+      pushRef(currentRootSid, currentRootMeta?.title ?? '', currentRootMeta?.createdAt ?? 0, ASSET_CATEGORY.INPUT)
     } else if (globalCurrentExactRels !== null
       && (globalCurrentExactRels.has(item.relPath.toLowerCase())
         || (globalCurrentDirs !== null && globalCurrentDirs.has(parentDirOf(item.relPath))
@@ -1729,9 +2261,9 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       // 子智能体产出：分组并进父会话，但保留原始产出会话，诊断时能分清是谁做的
       if (indexedOwner.ownerSessionId !== undefined) item.ownerSessionId = indexedOwner.ownerSessionId
     } else {
-      // 不属于任何已知对话、也不在当前对话目录里的文件：归到「历史资产」，
-      // 分类记为**未归类**。不能兜底成 input —— 那会把几千个历史文件全标成「输入」
-      item.category = ASSET_CATEGORY.UNKNOWN
+      // 2026-12-03 老板需求对齐：产出根内与对话无关、与产出无关的原有文件
+      // 以「素材」展示（原来记「未归类」）。产出根外的无关文件本来就不进扫描。
+      item.category = ASSET_CATEGORY.INPUT
       item.sessionId = null
     }
 
@@ -1771,6 +2303,10 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   const offset = (safePage - 1) * opts.maxItems
   const visible = matches.slice(offset, offset + opts.maxItems)
 
+  // v1.7.0：图片尺寸持久缓存。首次调用只是把缓存读进内存（文件不在就空表），
+  // 之后每张图只需一次 stat（本来就要做）就能拿到宽高，不再 open/read/close。
+  // 实测全库 6983 张：1300ms → 约 300ms。
+  await initSizeCache(opts.settingsFile)
   await Promise.all(visible.map(async (item) => {
     if (isFile || isMedia) {
       // 文件/音视频画廊不解析图片尺寸
@@ -1779,13 +2315,22 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       return
     }
     // 多目录：用该条目自己所属的 rootDir 拼绝对路径
-    const measured = measureImage(
-      await readHead(path.join(item.rootDir, ...item.relPath.split('/')), 65536),
-      item.extension,
-    )
+    const absPath = item.absPath !== undefined
+      ? String(item.absPath)
+      : path.join(item.rootDir, ...item.relPath.split('/'))
+    const cached = getCachedSize(absPath, item.mtime, item.size)
+    if (cached !== null) {
+      item.width = cached.width
+      item.height = cached.height
+      return
+    }
+    const measured = measureImage(await readHead(absPath, 65536), item.extension)
     item.width = measured?.width ?? null
     item.height = measured?.height ?? null
+    setCachedSize(absPath, item.mtime, item.size, item.width, item.height)
   }))
+  // 脏了且距上次写盘超过 10 秒才真写，扫描每秒一次也不会成为负担
+  await maybeFlushSizeCache()
 
   // 会话状态只读判定：只给分组加标注，不改排序、不改显示范围（0.14.1 原样）
   const sessionStates = isSession ? null : await readSessionStates(DSH_HOME)
@@ -1797,6 +2342,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
 
   // 全量统计：供「全局按对话分组」使用（不受分页限制）
   const allItemsSummary = []
+  // 2026-12-03：历史对话产出根外的明确产出（并入全局组 + 登记媒体读取白名单）
+  const globalHistoryDeliveries = []
   if (!isSession) {
     for (const item of matches) {
       allItemsSummary.push({
@@ -1828,15 +2375,100 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         ...(Array.isArray(item.sessionRefs) ? { sessionRefs: item.sessionRefs } : {}),
       })
     }
+    /**
+     * 2026-12-02：把本对话的「本次产出」并进全局分组。
+     *
+     * 老板实测：某个对话只在产出根外 present / 生成文件（资产根里一张都没有），
+     * 全局资产列表里整个对话组都不出现；点进「当前对话」又是 0 / 0 条 ——
+     * 交付分区里有 13 张，顶部统计却是空的。根因是 groups 只由 matches 构造，
+     * 而交付项永远不在 matches 里。这里按当前 kind 补进去，组、组计数、
+     * 顶部「定稿 / 素材 / 过程稿」才对得上。
+     *
+     * 2026-12-03 起历史对话也补：见下方「需求对齐」块（证据来自 session-index 缓存）。
+     */
+    const seenDeliveryRels = new Set(allItemsSummary.map((x) => x.relPath))
+    for (const d of globalCurrentDeliveries) {
+      if (d === null || typeof d !== 'object') continue
+      if (!deliveryKindMatch(d)) continue
+      const rel = String(d.relPath ?? '')
+      if (rel === '' || seenDeliveryRels.has(rel)) continue
+      seenDeliveryRels.add(rel)
+      allItemsSummary.push({
+        absPath: d.absPath,
+        relPath: rel,
+        sessionId: currentRootSid,
+        sessionTitle: currentRootMeta?.title ?? '',
+        sessionCreatedAt: currentRootMeta?.createdAt ?? 0,
+        category: d.category,
+        mtime: d.mtime,
+        width: d.width ?? null,
+        height: d.height ?? null,
+        size: d.size ?? 0,
+        name: d.name,
+        extension: d.extension,
+        ...(d.mediaType !== undefined ? { mediaType: d.mediaType } : {}),
+      })
+    }
+
+    // 2026-12-03 需求对齐：历史对话在产出根外的明确产出（present / write 日志证据）
+    // 也并进各自的组 —— 「固定目录限定」就此取消，产出跟对话走。
+    // 证据全部来自 session-index 的日志解析缓存（磁盘缓存热加载），不为面板多解压日志。
+    for (const [sid, entry] of (sessionIndex ?? new Map())) {
+      const list = Array.isArray(entry?.outsideProduced) ? entry.outsideProduced : []
+      if (list.length === 0) continue
+      const rootId = rootSessionOf(sid)
+      // 2026-12-03：当前对话的产出已由 globalCurrentDeliveries 单独补过一遍，
+      // 再从 session-index 补一次会重复计数，表现为「全局当前组张数 > 当前对话视图」。
+      if (currentRootSid !== '' && rootId === currentRootSid) continue
+      const rootEntry = rootId === sid ? entry : sessionIndex.get(rootId)
+      for (const d of list) {
+        if (d === null || typeof d !== 'object') continue
+        if (!deliveryKindMatch(d)) continue
+        const rel = String(d.relPath ?? '')
+        if (rel === '' || seenDeliveryRels.has(rel)) continue
+        seenDeliveryRels.add(rel)
+        globalHistoryDeliveries.push(d)
+        allItemsSummary.push({
+          absPath: d.absPath,
+          relPath: rel,
+          sessionId: rootId,
+          sessionTitle: String(rootEntry?.title ?? entry.title ?? ''),
+          sessionCreatedAt: Number(rootEntry?.createdAt) || Number(entry.createdAt) || 0,
+          category: d.category,
+          mtime: d.mtime,
+          width: d.width ?? null,
+          height: d.height ?? null,
+          size: d.size ?? 0,
+          name: d.name,
+          extension: d.extension,
+          ...(d.mediaType !== undefined ? { mediaType: d.mediaType } : {}),
+        })
+      }
+    }
   }
 
   // v1.6.8：只有本次展示过的交付绝对路径才允许媒体路由按 abs 读取，
   // 30 分钟自动过期；没登记的一律 404。
-  rememberDeliveryPaths(delivered.map((d) => d.absPath))
+  // 2026-12-02：全局视图的「当前对话」组也会渲染交付缩略图，同样要登记。
+  // 2026-12-03：历史对话的产出根外交付同样要登记，否则卡片缩略图 404。
+  rememberDeliveryPaths([
+    ...delivered, ...referenced, ...globalCurrentDeliveries, ...globalHistoryDeliveries,
+    // 2026-12-03：对话根外工作目录（虚拟根）里扫到的文件同样要登记 ——
+    // 它们的 relPath 是 @@delivery@@ 前缀形态，media / raw 路由靠这份白名单放行，
+    // 不登记就会「卡片出来了、图是 404」。
+    ...matches.filter((m) => m.virtualRoot === true).map((m) => m.absPath),
+  ].map((d) => (typeof d === 'string' ? d : d?.absPath)))
 
   return {
     kind,
     scope: isSession ? 'session' : 'global',
+    // 2026-12-03：本对话在产出根外的工作目录（虚拟根）。
+    // 宿主拿它去 syncExtraRoots 挂 fs.watch，拷入 / 删除文件即时刷新；
+    // 只在 list 层消费，不下发给前端，避免响应体无谓变大。
+    outsideDirs: {
+      sessionId: isSession ? String(sessionId ?? '') : String(currentRootSid ?? ''),
+      dirs: outsideScanDirs,
+    },
     scopeInfo: {
       ok: scopeInfo.ok,
       reason: scopeInfo.reason,
@@ -1868,7 +2500,15 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     items: visible,
     // v1.6.8：当前对话专属的只读交付分区（全局视图恒为空）
     delivered: isSession ? delivered : [],
+    // 2026-12-02：Agent 读过但没有写出证据的文件，单独给「引用资料」分区
+    referenced: isSession ? referenced : [],
     total,
+    // 2026-12-02：本对话「本次产出」里属于当前画廊类型的条数。
+    // 单独给，不动 total —— total 是资产根内条数，分页页码靠它算；
+    // 前端把两者相加显示「62 / 62 条」，交付分区本身不分页。
+    // 2026-12-03：全局分支还要算上历史对话的产出根外交付（globalHistoryDeliveries），
+    // 否则它们进了 groups 的 files 却不进这里，组内之和会大于「总数 + 交付」。
+    deliveredTotal: (isSession ? delivered : [...globalCurrentDeliveries, ...globalHistoryDeliveries]).filter(deliveryKindMatch).length,
     // 2026-11-15：分类小数字按「本视图全部」算，不能只数第一页 60 张。
     // 全局视图靠 groups[].counts，当前对话视图没有 groups，前端以前只能数 items，
     // 结果与全局「当前对话」组的小标签对不上（老板 19:18 实测报的）。
@@ -1876,6 +2516,13 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       const c = { final: 0, input: 0, intermediate: 0, unknown: 0 }
       for (const m of matches) {
         const k = String(m?.category ?? 'unknown')
+        if (Object.prototype.hasOwnProperty.call(c, k)) c[k] += 1
+      }
+      // 2026-12-02：交付项也计入 —— 只在产出根外产出的对话，
+      // 以前这里四个数全是 0，顶部统计整行不出现（老板实测）。
+      for (const d of (isSession ? delivered : [])) {
+        if (!deliveryKindMatch(d)) continue
+        const k = String(d?.category ?? 'unknown')
         if (Object.prototype.hasOwnProperty.call(c, k)) c[k] += 1
       }
       return c

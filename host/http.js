@@ -15,13 +15,14 @@ import { spawn } from 'node:child_process'
 
 import { ROUTE, MEDIA_ROUTE } from './constants.js'
 import { isInside } from './fsutil.js'
-import { cropMediaFile } from './trim.js'
+import { cropMediaFile, findFfmpeg } from './trim.js'
 import {
   resolveOptions, readSettingsFile, readHiddenList,
   readHiddenSessions, writeHiddenSessions,
   validateRootCandidate, readSettingsPayload,
 } from './settings.js'
 import { scanGallery, resolveSessionScope, parentDirOf } from './scan.js'
+import { renderPreview } from './preview.js'
 import { locateSessionDir, readSessionLogText } from './session.js'
 import { extractSessionTitleFast } from './session-index.js'
 import { DEFAULT_SESSIONS_DIR, DSH_HOME } from './constants.js'
@@ -39,6 +40,68 @@ import { buildLinkedMaskIndex, framesFilePath, readFrames } from './frames.js'
 const LIST_CACHE_MS = 4000
 const listCache = new Map()
 const listInflight = new Map()
+
+/**
+ * 2026-12-03：列表缓存按「过期 + 容量」清一遍。
+ *
+ * 缓存键里加了变动版本号之后，每来一批新文件就是一个新键；原来只有写操作
+ * 才 clear，长期跑下来旧键会一直挂着（每条都含整份 slim 列表）。这里在每次
+ * 查询前顺手清过期项，再按容量封顶，避免内存随产出次数线性增长。
+ */
+function pruneListCache(now = Date.now()) {
+  for (const [key, hit] of listCache) {
+    if (now - Number(hit?.at ?? 0) >= LIST_CACHE_MS) listCache.delete(key)
+  }
+  if (listCache.size <= 16) return
+  const byAge = [...listCache.entries()].sort((a, b) => Number(a[1]?.at ?? 0) - Number(b[1]?.at ?? 0))
+  for (const [key] of byAge.slice(0, listCache.size - 16)) listCache.delete(key)
+}
+
+/**
+ * v1.6.9：present 到产出根之外的交付（老板把 I 盘工作目录里的图 present 出来）
+ * 不落在任何扫描根里，changeTracker 的 fs.watch 完全看不到 —— 前端每秒问一次
+ * 「变了没」，答案永远是 unchanged，面板就卡在打开那一刻的空结果上。
+ *
+ * 修法：changes 轮询带上当前 sessionId，宿主按会话日志里 deliverables/presented
+ * 的记录条数算指纹。条数一变就 bump 一个带 sessionId 的变动，让前端 scope=session
+ * 走 refresh() 整表重取。日志读取走 readSessionLogText 自己的 mtime+size 缓存，
+ * 且这里只数记录条数、不做路径 stat / 解压以外的活，开销与一次 list 相当。
+ *
+ * 另一半：list 缓存键也带上这个指纹，避免 present 后 4 秒内命中旧空快照。
+ */
+/**
+ * 两个 Map 各管各的：deliverySignalCache 按 logPath 存「日志没变就不重解压」的计数快照；
+ * deliveryBaselineBySid 按 sessionId 存「上次轮询看到的条数」做 bump 基线。
+ * 混用一个 Map 会因 key 形态不同（路径 vs 会话号）读不到基线，且基线会被 LRU 顺手淘汰。
+ */
+const deliverySignalCache = new Map() // logPath -> { key: mtime|size, count }
+const deliveryBaselineBySid = new Map() // sessionId -> 上次轮询看到的 present 条数
+async function presentedCountOf(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return -1
+  let dir
+  try { dir = await locateSessionDir(DEFAULT_SESSIONS_DIR, sessionId) } catch { return -1 }
+  if (!dir) return -1
+  const logPath = path.join(dir, 'session.v4.jsonl.zstd')
+  // 先 stat：日志没长就直接用上次计数，不需要每次轮询都 split 几 MB 文本。
+  let key = ''
+  try {
+    const st = await fsp.stat(logPath)
+    key = `${st.mtimeMs}|${st.size}`
+  } catch { return -1 }
+  const cached = deliverySignalCache.get(logPath)
+  if (cached !== undefined && cached.key === key) return cached.count
+  const text = await readSessionLogText(logPath)
+  if (!text) return -1
+  let count = 0
+  for (const line of text.split('\n')) {
+    if (line.includes('deliverables/presented')) count += 1
+  }
+  deliverySignalCache.set(logPath, { key, count })
+  if (deliverySignalCache.size > 16) {
+    deliverySignalCache.delete(deliverySignalCache.keys().next().value)
+  }
+  return count
+}
 // 2026-11-15：全局分组的全量明细留在服务端，响应只带每组前 60 张。
 // 前端点「再显示 60 张」时用 groupMore 分批取，避免一次传 2 MB 拖慢加载。
 const GROUP_PAGE = 60
@@ -101,11 +164,33 @@ async function derivedStamp(resolved) {
   return parts.join('-')
 }
 
+/**
+ * 变动合并窗口（v1.7.0）。
+ *
+ * 原来是「版本号直接进缓存键」—— 每变一次缓存就换一份，等于缓存永远不命中。
+ * agent 一次产出常常连写好几个文件，前端就跟着发起 3~5 次全量扫描，
+ * 每次都从零扫全库；这是「用起来发卡」的主要来源。
+ *
+ * 现在按 500ms 分桶：同一窗口里的连续变动只触发一次重扫。
+ * 代价是最多 500ms 的陈旧 —— 人手感知不到，换来的是扫描次数成倍下降。
+ */
+const CHANGE_BUCKET_MS = 500
+function changeBucket() {
+  if (changeTracker === null) return 0
+  const at = Number(changeTracker.lastChangeAt) || 0
+  if (at === 0) return 0
+  return Math.floor(at / CHANGE_BUCKET_MS)
+}
+
 /** 全量分组缓存的键：配置 / 根目录 / 设置文件 / 派生登记变了都必须换一份。 */
 function groupsCacheKey(kind, scope, sessionId, resolved, settingsStamp, derived) {
   return JSON.stringify([kind, scope, sessionId, resolved.roots,
     resolved.windowHours, resolved.maxDepth, resolved.maxItems, settingsStamp,
-    derived ?? ''])
+    derived ?? '',
+    // 2026-12-03：目录变动也要算进来。往对话产出目录里拷 / 删文件只会动这个，
+    // 目录本身没有「设置文件 mtime」这类指纹；不带进键的话旧缓存会原样返回，
+    // 界面看着就像没刷新。v1.7.0 起用 500ms 分桶，连续变动只重扫一次。
+    changeBucket()])
 }
 
 /** 只裁每组明细，不动整组计数：counts / fileCount 仍是全量，顶部数字才对得上。 */
@@ -218,6 +303,14 @@ function slimGroups(value, pageSize) {
   }
 }
 import { resolveReadable, resolveDeliveryAbsolute, serveMedia, contentTypeFor } from './media.js'
+
+const DELIVERY_REL_PREFIX = '@@delivery@@'
+
+/** 交付项 relPath -> 绝对路径；非交付项返回空串。 */
+function deliveryRelToAbs(rel) {
+  if (typeof rel !== 'string' || rel.startsWith(DELIVERY_REL_PREFIX) !== true) return ''
+  try { return decodeURIComponent(rel.slice(DELIVERY_REL_PREFIX.length)) } catch { return '' }
+}
 
 /**
  * 资产变动追踪器（增量刷新）。由 index.js 注入；未注入时为 null，
@@ -751,9 +844,15 @@ export function registerOpsRoute(ctx, config) {
                 kind, scope, sessionId, body?.page ?? 1,
                 resolved.roots, resolved.windowHours, resolved.maxDepth,
                 resolved.maxItems, settingsStamp, derived,
+                // v1.6.9：present 交付不触发 fs.watch，用日志里的交付条数做缓存指纹
+                scope === 'session' ? await presentedCountOf(sessionId) : 0,
+                // 2026-12-03：目录变动也要算 —— 拷入 / 删除文件只动它，
+                // 没有别的指纹可用。v1.7.0 起按 500ms 分桶，见 changeBucket()。
+                changeBucket(),
                 filterLabel, filterCategory, filterAction, filterExt,
                 filterQuery, filterLimit,
               ])
+              pruneListCache()
               const hit = listCache.get(cacheKey)
               if (hit !== undefined && Date.now() - hit.at < LIST_CACHE_MS) return json(hit.value)
               const inflight = listInflight.get(cacheKey)
@@ -761,6 +860,14 @@ export function registerOpsRoute(ctx, config) {
 
               const task = scanGallery(config, kind, scope, sessionId, body?.page)
                 .then((value) => {
+                  // 2026-12-03：扫描顺手算出「本对话在产出根外的工作目录」，
+                  // 这里同步给变动监听挂上 fs.watch —— 老板往这些目录拷 / 删文件，
+                  // 面板要立刻变，而不是等兜底轮询（原来虚拟根根本没人盯）。
+                  if (changeTracker !== null) {
+                    try {
+                      changeTracker.syncExtraRoots(value?.outsideDirs?.dirs, value?.outsideDirs?.sessionId)
+                    } catch { /* 监听失败不影响列表 */ }
+                  }
                   // ── v0.16.4：按条件过滤 ────────────────────────────
                   // 判定动作来自 marks 文件；手动标签已在 scan 阶段
                   // 覆写到 item.category，所以这里直接用 category 即可。
@@ -1497,6 +1604,43 @@ export function registerOpsRoute(ctx, config) {
 
 
 
+          // 图纸预览：DXF / DWG → SVG。
+          // 只允许资产台登记过的路径：root 内走 resolveReadable，产出根外走交付白名单。
+          if (op === 'preview') {
+            const previewPath = String(body?.path ?? '')
+            let previewAbs = ''
+            if (previewPath.startsWith('@@delivery@@')) {
+              const foundDelivery = await resolveDeliveryAbsolute(
+                decodeURIComponent(previewPath.slice('@@delivery@@'.length)), resolved.maxMediaBytes)
+              if (foundDelivery !== null) previewAbs = foundDelivery.absolute
+            } else {
+              const foundInRoot = await resolveReadable(resolved.roots, previewPath, resolved, resolved.maxMediaBytes)
+              if (foundInRoot !== null) previewAbs = foundInRoot.absolute
+            }
+            if (previewAbs === '') {
+              return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
+            }
+            const preview = await renderPreview(previewAbs, resolved)
+            if (preview.ok !== true) {
+              // 200 + ok:false：前端据此显示「无法预览」并给复制 / 定位入口，不弹错误
+              return json({
+                ok: false,
+                error: { code: String(preview.reason ?? 'preview-failed'), message: '这张图纸暂时无法预览' },
+              })
+            }
+            // 2026-12-03：PDF 不走 SVG，返回每页 PNG 的 base64（kind='pdf'）。
+            // 前端按 kind 决定渲染 <img> 列表还是单张 SVG。
+            return json({
+              ok: true,
+              svg: preview.svg,
+              kind: preview.kind === 'pdf' ? 'pdf' : 'svg',
+              pages: Array.isArray(preview.pages) ? preview.pages : undefined,
+              total: preview.total,
+              cached: preview.cached === true,
+              ms: preview.ms ?? 0,
+            })
+          }
+
           // 在文件管理器中定位该文件（仅 Windows）
 
           // ---- v0.14.2 手动标签覆写（持久，与反馈篮 marks 分开）----
@@ -2196,7 +2340,11 @@ export function registerOpsRoute(ctx, config) {
 
             // 定位文件不该受大小限制 —— 只校验存在 + 是否文件 + 路径越界。
             // 传 Infinity 让 resolveReadable 的 size 检查失效（它只跳过 size > cap 的项）。
-            const found = await resolveReadable(resolved.roots, body?.path, resolved, Number.MAX_SAFE_INTEGER)
+            const rawPath = String(body?.path ?? '')
+            const deliveryAbs = deliveryRelToAbs(rawPath)
+            const found = deliveryAbs !== ''
+              ? await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)
+              : await resolveReadable(resolved.roots, rawPath, resolved, Number.MAX_SAFE_INTEGER)
             if (found === null) {
               return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
             }
@@ -2464,15 +2612,22 @@ export function registerOpsRoute(ctx, config) {
             for (const p of reqPaths) {
               const relKey = p.replace(/\\/g, '/')
               try {
-                const found = await resolveReadable(resolved.roots, p, resolved)
+                // 2026-12-02：本次产出可能在产出根外，仍按本次交付白名单解析；
+                // 回收区 relPath 用「文件名」、root 用父目录，撤销才能拼回原位。
+                const deliveryAbs = deliveryRelToAbs(p)
+                const found = deliveryAbs !== ''
+                  ? await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)
+                  : await resolveReadable(resolved.roots, p, resolved)
                 if (found === null) {
                   notFound.push(relKey)
                   continue
                 }
+                const isDelivery = deliveryAbs !== ''
                 targets.push({
-                  relPath: relKey,
+                  relPath: isDelivery ? path.basename(found.absolute) : relKey,
                   absPath: found.absolute,
-                  root: rootOfAbs(resolved.roots, found.absolute),
+                  root: isDelivery ? path.dirname(found.absolute) : rootOfAbs(resolved.roots, found.absolute),
+                  stateRelPath: relKey,
                 })
               } catch (error) {
                 failed.push({ path: relKey, reason: String(error?.message ?? error) })
@@ -2481,7 +2636,10 @@ export function registerOpsRoute(ctx, config) {
 
             // 删除前先拍登记快照：撤销时要把 marks / labels / frames 一起补回来。
             // 键大小写按「归一后」比，Windows 上同一文件两种写法都算命中。
-            const touched = new Set(targets.map((t) => t.relPath.toLowerCase()))
+            const touched = new Set(targets.flatMap((t) => [
+              String(t.relPath ?? '').toLowerCase(),
+              String(t.stateRelPath ?? t.relPath ?? '').toLowerCase(),
+            ]))
             const pickByRel = (obj) => {
               const out = {}
               for (const [k, v] of Object.entries(obj ?? {})) {
@@ -2832,21 +2990,13 @@ export function registerOpsRoute(ctx, config) {
           }
 
 
-          /** 探测本机 ffmpeg；优先固定安装路径，其次 PATH；都没有返回 null。 */
-          async function findFfmpeg() {
-            const candidates = [
-              'G:/Program Files/ffmpeg/bin/ffmpeg.exe',
-              'G:/Program Files (x86)/ffmpeg/bin/ffmpeg.exe',
-            ]
-            for (const c of candidates) {
-              try {
-                const abs = path.resolve(c)
-                await fsp.access(abs, 0)
-                return abs
-              } catch { /* 换下一个 */ }
-            }
-            return 'ffmpeg'
-          }
+          /**
+           * 探测本机 ffmpeg。
+           *
+           * 2026-12-03 换机：这里原先内联了一份把路径写死成旧机 G:/Program Files/ffmpeg
+           * 的副本，与 host/trim.js 的 findFfmpeg 重复且会各自漂移。改为直接复用
+           * trim.js 的同一实现（支持 DSH_GALLERY_FFMPEG、常见安装位、PATH 兜底）。
+           */
 
           /** 跑一次 ffmpeg，收集 stderr 便于失败定位；非 0 退出码视为失败。 */
           function runFfmpeg(ffmpeg, args) {
@@ -2987,7 +3137,8 @@ export function registerOpsRoute(ctx, config) {
           }
 
           // ---- v0.16.0 复制资产到系统剪贴板（单文件右键 / 批量选择共用） ----
-          // 只接收 roots 内的相对路径，由 Host 解析绝对路径，前端不拼路径、防穿越。
+          // 普通资产：只收 roots 内相对路径；对话交付：只收本次扫描登记过的绝对路径。
+          // 两者都由 Host 解析，前端不拼路径、防穿越。
           if (op === 'copyAssets') {
             const opts = resolveOptions(config)
             const rels = Array.isArray(body?.paths) ? body.paths : []
@@ -2996,12 +3147,15 @@ export function registerOpsRoute(ctx, config) {
             for (const rp of rels.slice(0, 200)) {
               const rel = String(rp ?? '').replace(/\\/g, '/')
               if (rel === '') continue
-              const found = await resolveSourceUnderRoots(opts, rel)
+              const deliveryAbs = deliveryRelToAbs(rel)
+              const found = deliveryAbs !== ''
+                ? await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)
+                : await resolveSourceUnderRoots(opts, rel)
               if (found === null) missed.push(rel)
-              else absList.push(found.abs)
+              else absList.push(found.abs ?? found.absolute)
             }
             if (absList.length === 0) {
-              return json({ ok: false, error: { code: 'copy-no-source', message: '选中的文件都不在扫描根目录内' } }, 400)
+              return json({ ok: false, error: { code: 'copy-no-source', message: '选中的文件都不在可访问范围内' } }, 400)
             }
             const result = await writeClipboardFilePaths(absList)
             return json({ ok: true, count: result.count, mode: result.mode, missed })
@@ -3183,6 +3337,17 @@ export function registerOpsRoute(ctx, config) {
 
             const since = Number(body?.since) || 0
 
+            // v1.6.9：产出根外的 present 交付不会触发 fs.watch，用会话日志里的
+            // 交付条数补一个变动信号；条数增加就 bump 到该会话，前端会整表重取。
+            const changeSid = typeof body?.sessionId === 'string' ? body.sessionId : ''
+            if (changeSid !== '') {
+              const count = await presentedCountOf(changeSid)
+              const prev = deliveryBaselineBySid.get(changeSid)
+              if (count >= 0) {
+                if (prev !== undefined && count > prev) changeTracker.bump('@@delivery@@present', 'added')
+                deliveryBaselineBySid.set(changeSid, count)
+              }
+            }
 
             const r = changeTracker.take(since)
 

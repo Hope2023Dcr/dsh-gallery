@@ -68,6 +68,23 @@ export const VIEW_TOOLS = new Set(['read_image'])
 export const VIEW_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.tif', '.tiff'])
 
 /**
+ * 2026-12-03 老板拍板：资产台给人看，不给电脑看的文件留位。
+ * 与 client.js 的 DG_MACHINE_FILE_RE 同一口径的宿主侧清单：
+ * 交付 / 引用 / 全局分组里的机器文件在扫描层就被挡掉。
+ */
+export const MACHINE_FILE_EXTS = new Set([
+  '.json', '.jsonl', '.ndjson', '.py', '.pyd', '.pyc', '.ipynb', '.js', '.mjs', '.cjs',
+  '.ts', '.tsx', '.jsx', '.ps1', '.psm1', '.sh', '.bash', '.zsh', '.bat', '.cmd', '.vbs',
+  '.sql', '.lua', '.rb', '.pl', '.php', '.lsp', '.log', '.exe', '.dll', '.so', '.dylib',
+  '.bin', '.obj', '.lib', '.pdb', '.class', '.jar', '.wasm', '.node', '.o', '.bak', '.tmp',
+  '.dwl', '.dwl2', '.skb', '.save', '.pyw', '.chm', '.lock', '.sample',
+  '.onnx', '.safetensors', '.ckpt', '.pt', '.pth', '.gguf',
+  '.gitignore', '.gitattributes', '.editorconfig', '.env',
+  '.yaml', '.yml', '.xml', '.toml', '.ini', '.cfg', '.conf', '.config', '.plist',
+  '.properties', '.reg', '.inf', '.dat', '.nupkg', '.packlist',
+])
+
+/**
  * 命令执行类工具。它参数里的路径只作为「弱证据」：
  * 出现在命令文本里 → 该文件是被处理过的，不算「纯输入」。
  */
@@ -117,13 +134,15 @@ export const DEFAULTS = {
    * 不收任何图片格式（图片归图片画廊），也不收音视频（音视频有独立画廊）。
    */
   fileExtensions: [
-    '.md', '.markdown', '.txt', '.log',
-    '.json', '.jsonl', '.csv', '.tsv', '.yaml', '.yml', '.xml', '.toml',
+    // 2026-12-03 老板拍板：资产台是给人看的，不给电脑看的文件留位。
+    // 去掉 .log / .json / .jsonl / 代码与脚本（py/js/ts/ps1/sh/bat/sql/ipynb 等），
+    // 以及配置文件（yaml/yml/xml/toml/ini 等）——用户看不懂的都不展示。
+    // 保留：文本/表格/文档/压缩包/图纸/快捷方式。
+    '.md', '.markdown', '.txt',
+    '.csv', '.tsv',
     '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.rtf', '.odt',
     '.html', '.htm', '.mht',
     '.zip', '.7z', '.rar', '.tar', '.gz',
-    '.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
-    '.ps1', '.sh', '.bat', '.cmd', '.sql', '.ipynb',
     '.url', '.lnk', '.webloc',
     '.dxf', '.dwg', '.skp', '.3dm',
   ],

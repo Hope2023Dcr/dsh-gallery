@@ -50,9 +50,33 @@ const SKIP_DIRS = new Set([
 
 const DEBOUNCE_MS = 300
 
+/**
+ * 2026-12-03：动态根（对话工作目录）的上限。
+ * 这些目录是「本对话在产出根外真正用过的目录」，可能不止一个；
+ * 每个都要一个递归句柄，所以设上限，超出部分按扫描顺序截断。
+ */
+const MAX_EXTRA_ROOTS = 16
+
+/** 绝不递归监听的目录段（盘根、系统目录、依赖目录：句柄失控且全是噪音） */
+const BANNED_ROOT_SEGS = new Set([
+  'windows', 'program files', 'program files (x86)', 'programdata',
+  '$recycle.bin', 'system volume information', 'appdata',
+  'node_modules', '.git', '.svn', '.dsh', '__pycache__',
+])
+
 export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
   /** 单调递增版本号：前端凭它判断「有没有新东西」 */
   let version = 0
+  /**
+   * 最后一次变动的时刻（v1.7.0）。
+   *
+   * 用途是「合并窗口」：agent 一次产出往往连着写好几个文件，
+   * 每个都让版本号 +1，于是前端连着发起好几次整表重扫 —— 实测一次产出
+   * 能触发 3~5 次扫描，白烧三四倍的时间，滚动时看着就像卡。
+   * 宿主侧缓存键改为按 500ms 分桶，同一窗口内的多次变动只重扫一次，
+   * 代价是最多 500ms 的陈旧，肉眼不可辨。
+   */
+  let lastChangeAtMs = 0
   /**
    * 未消费的变动，按 sessionId 聚合。
    *   key   : sessionId（'' 表示还不知道归属）
@@ -61,6 +85,16 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
   const pending = new Map()
   /** 监听器句柄 */
   const watchers = []
+  /**
+   * 2026-12-03：动态根 —— 「对话即根」下，一个对话在产出根外的工作目录。
+   *   key   : 小写绝对路径
+   *   value : { dir, sessionId }
+   * 它们不属于配置的 roots，但必须同样被监听，否则往里面拷 / 删文件
+   * 资产台只能等兜底刷新才同步（老板 19:40 报的就是这个）。
+   */
+  const extraRoots = new Map()
+  /** 动态根的监听句柄，key 同上，便于随会话切换热插拔 */
+  const extraWatchers = new Map()
   /** 防抖定时器 */
   let timer = null
   /** 递归扫描根时的初始快照，用来判断「是不是真新增」 */
@@ -81,12 +115,29 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
     return false
   }
 
-  /** 找出 abs 属于哪个 root，返回相对路径（统一用 /） */
-  function relOf(abs) {
+  /**
+   * 2026-12-03：把绝对路径落到「相对路径 + 会话归属」上。
+   *
+   * 动态根优先于配置根：虚拟根里的文件在扫描器那边也是
+   * `@@delivery@@<encodeURIComponent(绝对路径)>` 这个形态（见 scan.js），
+   * 两边必须完全一致，否则前端拿到的键对不上、标签和隐藏会串味。
+   * 动态根天然知道自己属于哪个会话，不必再查 frames.json。
+   */
+  function locate(abs) {
+    for (const ent of extraRoots.values()) {
+      try {
+        if (isInside(ent.dir, abs)) {
+          return { rel: '@@delivery@@' + encodeURIComponent(abs), sid: ent.sessionId, virtual: true }
+        }
+      } catch { /* 忽略 */ }
+    }
     for (const r of roots) {
       try {
-        if (isInside(path.resolve(r), abs)) {
-          return path.relative(path.resolve(r), abs).split(path.sep).join('/')
+        const base = path.resolve(r)
+        if (isInside(base, abs)) {
+          const rel = path.relative(base, abs).split(path.sep).join('/')
+          if (rel === '') continue
+          return { rel, sid: '', virtual: false }
         }
       } catch { /* 忽略 */ }
     }
@@ -97,13 +148,16 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
   function mark(abs, kind) {
     if (stopped) return
     if (shouldIgnore(abs)) return
-    const rel = relOf(abs)
-    if (rel === null || rel === '') return
+    const loc = locate(abs)
+    if (loc === null) return
+    const rel = loc.rel
 
-    let sid = ''
-    try {
-      if (typeof sessionOfPath === 'function') sid = String(sessionOfPath(rel) ?? '')
-    } catch { /* 查不到归属就归到 '' */ }
+    let sid = loc.sid
+    if (!loc.virtual) {
+      try {
+        if (typeof sessionOfPath === 'function') sid = String(sessionOfPath(rel) ?? '')
+      } catch { /* 查不到归属就归到 '' */ }
+    }
 
     const key = sid
     let slot = pending.get(key)
@@ -120,6 +174,7 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
       slot.removed.delete(rel)
     }
     version += 1
+    lastChangeAtMs = Date.now()
     scheduleFlush()
   }
 
@@ -159,6 +214,78 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
     return watchers.length
   }
 
+  /** 这个目录配不配递归监听（盘根 / 系统 / 依赖目录一律不配） */
+  function rootAcceptable(abs) {
+    const norm = String(abs).replace(/\\/g, '/')
+    const segs = norm.split('/').filter((s) => s !== '' && s !== ':')
+    // 盘根（C:/ 之类）：递归监听整块盘，句柄和事件量都失控
+    if (segs.length < 2) return false
+    for (const seg of segs) {
+      if (BANNED_ROOT_SEGS.has(seg.toLowerCase())) return false
+    }
+    return true
+  }
+
+  /** 给一个目录挂递归监听，回调与配置根完全同一条路 */
+  function watchDir(ent, key) {
+    try {
+      const w = watch(ent.dir, { recursive: true }, (eventType, filename) => {
+        if (!filename) return
+        const full = path.join(ent.dir, String(filename))
+        // fs.watch 不区分增删：只能按「文件现在还在不在」判断
+        fsp.stat(full).then(
+          () => mark(full, eventType === 'rename' ? 'added' : 'changed'),
+          () => mark(full, 'removed'),
+        ).catch(() => { /* 忽略 */ })
+      })
+      w.on('error', () => {
+        // 目录被删 / 盘被拔：句柄作废，清掉等下次 sync 重新挂
+        try { w.close() } catch { /* 忽略 */ }
+        extraWatchers.delete(key)
+      })
+      if (typeof w.unref === 'function') w.unref()
+      extraWatchers.set(key, w)
+    } catch { /* 目录还不存在或权限不足：下次 sync 再试 */ }
+  }
+
+  /**
+   * 2026-12-03：同步「本对话的产出目录」清单。
+   *
+   * 由扫描层在每次 list 之后喂进来（那正是它算出虚拟根的时刻）。
+   * 采取「整体替换」语义：不在新清单里的目录立刻停监听，避免切对话后
+   * 还盯着上一个对话的目录白烧 IO。
+   *
+   * @param list      - 绝对目录数组
+   * @param sessionId - 这些目录属于哪个会话
+   * @returns 当前动态监听数
+   */
+  function syncExtraRoots(list, sessionId = '') {
+    if (stopped) return extraWatchers.size
+    const want = new Map()
+    const arr = Array.isArray(list) ? list : []
+    for (const d of arr) {
+      if (want.size >= MAX_EXTRA_ROOTS) break
+      let abs = ''
+      try { abs = path.resolve(String(d ?? '')) } catch { continue }
+      if (abs === '' || !rootAcceptable(abs)) continue
+      want.set(abs.toLowerCase(), { dir: abs, sessionId: String(sessionId ?? '') })
+    }
+
+    for (const [key, w] of [...extraWatchers.entries()]) {
+      if (want.has(key)) continue
+      try { w.close() } catch { /* 忽略 */ }
+      extraWatchers.delete(key)
+    }
+    for (const key of [...extraRoots.keys()]) {
+      if (!want.has(key)) extraRoots.delete(key)
+    }
+    for (const [key, ent] of want.entries()) {
+      extraRoots.set(key, ent)
+      if (!extraWatchers.has(key)) watchDir(ent, key)
+    }
+    return extraWatchers.size
+  }
+
   /** 停止监听 */
   function stop() {
     stopped = true
@@ -166,6 +293,11 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
       try { w.close() } catch { /* 忽略 */ }
     }
     watchers.length = 0
+    for (const w of extraWatchers.values()) {
+      try { w.close() } catch { /* 忽略 */ }
+    }
+    extraWatchers.clear()
+    extraRoots.clear()
     if (timer !== null) { clearTimeout(timer); timer = null }
   }
 
@@ -207,7 +339,7 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
   /** 新增资产时手动递增（插件自己的写操作走这条，不依赖 fs.watch 时序） */
   function bump(rel, kind = 'added') {
     const fake = rel
-    if (fake === '') { version += 1; return version }
+    if (fake === '') { version += 1; lastChangeAtMs = Date.now(); return version }
     let sid = ''
     try {
       if (typeof sessionOfPath === 'function') sid = String(sessionOfPath(String(fake)) ?? '')
@@ -221,6 +353,7 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
     if (kind === 'removed') { slot.removed.add(String(fake)); slot.added.delete(String(fake)) }
     else { slot.added.add(String(fake)); slot.removed.delete(String(fake)) }
     version += 1
+    lastChangeAtMs = Date.now()
     return version
   }
 
@@ -230,7 +363,12 @@ export function createChangeTracker({ roots = [], sessionOfPath = null } = {}) {
     take,
     ack,
     bump,
+    syncExtraRoots,
     get version() { return version },
-    get watching() { return watchers.length },
+    /** 最后变动时刻；0 表示从启动起还没有任何变动 */
+    get lastChangeAt() { return lastChangeAtMs },
+    get watching() { return watchers.length + extraWatchers.size },
+    /** 动态根清单（诊断用：面板上看得到到底盯着哪几个目录） */
+    get extraDirs() { return [...extraRoots.values()].map((e) => e.dir) },
   }
 }

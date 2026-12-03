@@ -12,14 +12,21 @@ import { spawn } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 
+// 2026-12-03 换机：旧机 ffmpeg 装在 G:/Program Files/ffmpeg，本机（以及多数机器）
+// 直接写在 PATH 里或装在别处。写死旧机盘符 = 换机后裁剪功能静默失效。
+// 探测顺序：环境变量 DSH_GALLERY_FFMPEG（显式指定）→ 常见安装位 → PATH 兜底。
 const FFMPEG_CANDIDATES = [
-  'G:/Program Files/ffmpeg/bin/ffmpeg.exe',
-  'G:/Program Files (x86)/ffmpeg/bin/ffmpeg.exe',
+  'C:/Program Files/ffmpeg/bin/ffmpeg.exe',
+  'C:/Program Files (x86)/ffmpeg/bin/ffmpeg.exe',
+  'D:/Program Files/ffmpeg/bin/ffmpeg.exe',
+  'D:/ffmpeg/bin/ffmpeg.exe',
 ]
 
 /** 找 ffmpeg；找不到返回 'ffmpeg'，交给 PATH 兜底。 */
 export async function findFfmpeg() {
-  for (const c of FFMPEG_CANDIDATES) {
+  const explicit = typeof process.env.DSH_GALLERY_FFMPEG === 'string' ? process.env.DSH_GALLERY_FFMPEG.trim() : ''
+  const candidates = explicit === '' ? FFMPEG_CANDIDATES : [explicit, ...FFMPEG_CANDIDATES]
+  for (const c of candidates) {
     try {
       const abs = path.resolve(c)
       await fsp.access(abs, 0)
@@ -36,7 +43,12 @@ export async function findFfprobe(ffmpeg) {
     const dir = path.dirname(ffmpeg)
     candidates.push(path.join(dir, 'ffprobe.exe'), path.join(dir, 'ffprobe'))
   }
-  candidates.push('G:/Program Files/ffmpeg/bin/ffprobe.exe', 'G:/Program Files (x86)/ffmpeg/bin/ffprobe.exe')
+  candidates.push(
+    'C:/Program Files/ffmpeg/bin/ffprobe.exe',
+    'C:/Program Files (x86)/ffmpeg/bin/ffprobe.exe',
+    'D:/Program Files/ffmpeg/bin/ffprobe.exe',
+    'D:/ffmpeg/bin/ffprobe.exe',
+  )
   for (const c of candidates) {
     try { await fsp.access(c, 0); return c } catch { /* 换下一个 */ }
   }

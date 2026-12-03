@@ -99,6 +99,9 @@ export function serveMedia(req, res, filePath, size, type) {
 }
 
 export function contentTypeFor(ext) {
+  // 2026-12-03：PDF 交给 Chromium 自带阅读器渲染（前端浮层用 iframe 接 blob）。
+  // 没有这一行会落到 octet-stream，<iframe> 会变成下载提示而不是预览。
+  if (ext === '.pdf') return 'application/pdf'
   if (ext === '.png') return 'image/png'
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
   if (ext === '.webp') return 'image/webp'
