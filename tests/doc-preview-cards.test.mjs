@@ -130,3 +130,123 @@ test('D6 三处卡片都接了 onPreviewDoc（分组 / 本次产出 / 引用资�
   assert.ok(CLIENT.includes("if (isDocCard && typeof onPreviewDoc === 'function') { onPreviewDoc(item); return }"),
     '点击必须优先走文档预览')
 })
+
+/* ===== 2026-12-03 追加：图纸 / PDF 浮层的滚轮缩放 =====
+   老板要求「和查看图片一样，跟随鼠标滚轮放大」。这里锁住三件容易退化的事：
+   ① 滚轮必须 preventDefault，否则会穿透去滚下面的网格；
+   ② 缩放锚点必须是光标，不能是容器中心（放大后目标会跑掉）；
+   ③ 平移绝不能写进 setState updater —— 严格模式跑两遍就偏（查看器踩过 15px 漂移）。 */
+
+function sliceFrom(marker, size = 1100) {
+  const at = CLIENT.indexOf(marker)
+  assert.ok(at >= 0, `找不到 ${marker}`)
+  return CLIENT.slice(at, at + size)
+}
+
+test('D7 滚轮以光标为不动点缩放', () => {
+  assert.ok(CLIENT.includes('DRAWING_MAX_ZOOM'), '图纸要独立于图片查看器的缩放上限')
+  assert.ok(CLIENT.includes("node.addEventListener('wheel', onWheel, { passive: false })"),
+    'passive:false 才能 preventDefault，否则滚轮穿透去滚资产网格')
+  assert.ok(CLIENT.includes('event.preventDefault()'), '拦下默认滚动')
+  assert.ok(CLIENT.includes('const ax = event.clientX - rect.left + node.scrollLeft'),
+    '锚点取光标在容器内的位置（含已滚动的偏移）')
+  assert.ok(CLIENT.includes('const ay = event.clientY - rect.top + node.scrollTop'))
+  assert.ok(CLIENT.includes('const factor = event.deltaY > 0 ? 1 / 1.18 : 1.18'))
+
+  const zoomTo = sliceFrom('const zoomDrawingTo')
+  assert.ok(!/setDrawingView\(\s*\(/.test(zoomTo), '平移不能在 setState updater 里算，严格模式会跑两遍')
+  assert.ok(zoomTo.includes('drawingViewRef.current = { zoom, x: nx, y: ny }'),
+    '算完先写镜像，连续滚轮下一帧才读得到最新倍率')
+  assert.ok(zoomTo.includes('Math.min(DRAWING_MAX_ZOOM, Math.max(1, target))'), '下限 1 倍，上限封顶')
+})
+
+test('D8 放大后可拖动平移，双击复位', () => {
+  assert.ok(CLIENT.includes('const onDrawingPointerDown = (event) =>'))
+  assert.ok(CLIENT.includes('if (drawingViewRef.current.zoom <= 1) return'),
+    '100% 时不接管指针，否则点一下就被当成拖动')
+  assert.ok(CLIENT.includes('setPointerCapture(event.pointerId)'), '拖出容器也要跟手')
+  assert.ok(CLIENT.includes('const onDrawingPointerMove = (event) =>'))
+  assert.ok(CLIENT.includes('const onDrawingDoubleClick = (event) =>'))
+  assert.ok(CLIENT.includes("if (drawingViewRef.current.zoom > 1) { resetDrawingView(); return }"),
+    '双击在放大态回 100%')
+  assert.ok(CLIENT.includes('zoomDrawingTo(2, event.clientX - rect.left, event.clientY - rect.top)'),
+    '100% 时双击以光标为中心放大到 2 倍')
+  assert.ok(CLIENT.includes("cursor: drawingView.zoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default'"),
+    '放大后给抓手指针')
+})
+
+test('D9 缩放控件与状态隔离', () => {
+  assert.ok(CLIENT.includes("t('drawingZoomIn')") && CLIENT.includes("t('drawingZoomOut')"), '± 按钮')
+  assert.ok(CLIENT.includes("Math.round(drawingView.zoom * 100) + '%'"), '显示当前百分比')
+  assert.ok(CLIENT.includes('onClick: resetDrawingView'), '点百分比直接回 100%')
+  assert.ok(CLIENT.includes("t('drawingZoomTip')"), '浮层里提示「滚轮缩放 · 拖动平移 · 双击复位」')
+  // 换图纸必须复位，否则新图沿用上一张的平移，看着像没画全
+  assert.ok(CLIENT.includes('resetDrawingView()') && CLIENT.includes('[t, resetDrawingView]'),
+    '打开新图纸时复位，且进 openDrawingPreview 的依赖')
+  // 与图片查看器的 viewRef 必须是两份，互不干扰
+  assert.ok(!CLIENT.includes('drawingViewRef.current = viewRef.current'), '不能与查看器共用一份视图状态')
+})
+
+test('D10 多页 PDF 在 100% 时把滚轮让给浏览器翻页', () => {
+  assert.ok(CLIENT.includes("const multiPage = drawingPreview.mode === 'pdf' && (drawingPreview.urls || []).length > 1"))
+  assert.ok(CLIENT.includes('if (multiPage && cur.zoom === 1) return'), '还没放大时滚轮用来翻页更顺手')
+  // 单图要撑满高度做「适应窗口」，PDF 页面栈要自然高度，否则第二页滚不到
+  assert.ok(CLIENT.includes("drawingPreview.mode === 'pdf' ? { minHeight: '100%' } : { height: '100%' }"))
+})
+
+/**
+ * 把 client.js 里的 zoomDrawingTo 原样取出来执行。
+ * 比「断言源码里出现了某段字符串」强一层：公式真被改坏（比如 ratio 写反、少减一次 pan），
+ * 这里的数值断言会直接红，而不是等老板滚轮一试才发现图往边上跑。
+ */
+function loadZoomDrawingTo() {
+  const at = CLIENT.indexOf('const zoomDrawingTo = React.useCallback(')
+  assert.ok(at >= 0, '找不到 zoomDrawingTo')
+  const tail = CLIENT.slice(at)
+  const end = tail.indexOf('}, [])')
+  assert.ok(end > 0)
+  const block = tail.slice(0, end + '}, [])'.length)
+  const fakeReact = { useCallback: (fn) => fn }
+  const ref = { current: { zoom: 1, x: 0, y: 0 } }
+  let last = null
+  const fn = new Function(
+    'React', 'DRAWING_MAX_ZOOM', 'drawingViewRef', 'setDrawingView',
+    `${block}; return zoomDrawingTo;`,
+  )(fakeReact, 8, ref, (v) => { last = v })
+  return { zoomDrawingTo: fn, ref, last: () => last }
+}
+
+test('D11 缩放不变量：光标下的内容点在缩放前后停在同一位置', () => {
+  const { zoomDrawingTo, ref, last } = loadZoomDrawingTo()
+  // 内容坐标 (300,200) 处的那个像素 —— 1 倍时看到的就是它
+  const u = { x: 300, y: 200 }
+  for (const target of [1.18, 2, 4, 8]) {
+    zoomDrawingTo(target, 300, 200)
+    const v = ref.current
+    assert.equal(v.zoom, target)
+    const screenX = v.x + v.zoom * u.x
+    const screenY = v.y + v.zoom * u.y
+    assert.ok(Math.abs(screenX - 300) < 1e-6, `${target} 倍时光标横向漂了 ${(screenX - 300).toFixed(3)}px`)
+    assert.ok(Math.abs(screenY - 200) < 1e-6, `${target} 倍时光标纵向漂了 ${(screenY - 200).toFixed(3)}px`)
+    // 状态必须同时推给 React（否则画面不动）和镜像 ref（否则下一次滚动读到旧值）
+    assert.deepEqual(last(), v, 'setDrawingView 与镜像必须一致')
+  }
+  // 连续滚动十次：以每次 1.18 倍累积，锚点不能慢慢漂走
+  const fresh = loadZoomDrawingTo()
+  let z = 1
+  for (let i = 0; i < 10; i += 1) {
+    z = Math.min(8, z * 1.18)
+    fresh.zoomDrawingTo(z, 300, 200)
+    const v = fresh.ref.current
+    assert.ok(Math.abs(v.x + v.zoom * u.x - 300) < 1e-6, `第 ${i + 1} 次滚动后开始漂`)
+    assert.ok(Math.abs(v.y + v.zoom * u.y - 200) < 1e-6)
+  }
+  // 回 100% 必须把平移清零，否则再放大会从偏移位置起步
+  zoomDrawingTo(1, 300, 200)
+  assert.deepEqual(ref.current, { zoom: 1, x: 0, y: 0 })
+  // 下限 1 倍、上限 8 倍
+  zoomDrawingTo(0.3, 0, 0)
+  assert.equal(ref.current.zoom, 1, '低于 1 倍没有意义，图会缩成一个小点')
+  zoomDrawingTo(20, 0, 0)
+  assert.equal(ref.current.zoom, 8)
+})
