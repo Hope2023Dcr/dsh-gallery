@@ -19,8 +19,13 @@ import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-/** 能出图形预览的扩展名。SKP 是 SketchUp 私有格式，没有可用的离线解析器，暂不列入。 */
-export const PREVIEW_EXTS = new Set(['.dxf', '.dwg'])
+/**
+ * 能出图形预览的扩展名。SKP 是 SketchUp 私有格式，没有可用的离线解析器，暂不列入。
+ *
+ * 2026-12-03 加 .pdf：PDF 不转 SVG，而是每页渲一张 PNG（pypdfium2），
+ * 原因见 renderPdf 注释 —— Electron 自带的 PDF 阅读器受 plugins 开关控制，不可靠。
+ */
+export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.pdf'])
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const RENDER_SCRIPT = path.join(HERE, 'preview_render.py')
@@ -164,7 +169,7 @@ async function pruneCache() {
   }
   const files = []
   for (const e of entries) {
-    if (!e.isFile() || !e.name.endsWith('.svg')) continue
+    if (!e.isFile() || !(e.name.endsWith('.svg') || e.name.endsWith('.pdf.json'))) continue
     const full = path.join(CACHE_DIR, e.name)
     try {
       const st = await fsp.stat(full)
@@ -206,6 +211,100 @@ async function convertDwgToDxf(dwgPath, accPath) {
   return ok ? dxfOut : ''
 }
 
+/** 单页 PNG 上限；再大说明这页不适合塞进 JSON 响应。 */
+const MAX_PDF_PAGE_BYTES = 8 * 1024 * 1024
+/** 整份 PDF 所有页加起来的上限，防止一次响应几十 MB 把面板拖死。 */
+const MAX_PDF_TOTAL_BYTES = 32 * 1024 * 1024
+
+/**
+ * PDF → 每页一张 PNG（base64 内联，前端直接 <img>）。
+ *
+ * 为什么不让 Electron 自己解（<iframe src="blob:...">）：Chromium 的 PDF 阅读器
+ * 受 webPreferences.plugins 开关控制，宿主没开就是一片空白，而且前端探测不到失败
+ * （跨源 iframe 不给错误回调）。自己渲成图，成功失败都能说清楚。
+ * 实测老板那份布局方案：1 页、132ms、236KB。
+ */
+async function renderPdf(absPath, key, config) {
+  const cacheFile = path.join(CACHE_DIR, key + '.pdf.json')
+  try {
+    const raw = await fsp.readFile(cacheFile, 'utf8')
+    const hit = JSON.parse(raw)
+    if (Array.isArray(hit?.pages) && hit.pages.length > 0) {
+      return { ok: true, kind: 'pdf', pages: hit.pages, total: hit.total ?? hit.pages.length, cached: true }
+    }
+  } catch {
+    // 没缓存，往下渲染
+  }
+
+  const running = inflight.get(key)
+  if (running !== undefined) return running
+
+  const job = (async () => {
+    const py = await pickPython()
+    if (py === '') return { ok: false, reason: 'no-python' }
+    await fsp.mkdir(CACHE_DIR, { recursive: true })
+    const outDir = path.join(os.tmpdir(), 'dsh-gallery-pdf', key)
+    await fsp.mkdir(outDir, { recursive: true })
+    const started = Date.now()
+    const { error, stdout } = await run(py, [RENDER_SCRIPT, '--pdf', absPath, outDir], {
+      timeout: RENDER_TIMEOUT_MS,
+      env: renderEnv(config),
+    })
+
+    let parsed = null
+    const lastJson = typeof stdout === 'string' ? stdout.trim().split('\n').pop() : ''
+    try { parsed = JSON.parse(lastJson) } catch { parsed = null }
+
+    if (error !== null && error !== undefined) {
+      await fsp.rm(outDir, { recursive: true, force: true }).catch(() => {})
+      if (parsed !== null && parsed.ok === false) return { ok: false, reason: String(parsed.error || 'render-failed') }
+      return { ok: false, reason: String(error.message || 'render-failed').slice(0, 200) }
+    }
+    if (parsed === null || parsed.ok !== true) {
+      await fsp.rm(outDir, { recursive: true, force: true }).catch(() => {})
+      return { ok: false, reason: parsed === null ? 'render-output-unreadable' : String(parsed.error || 'render-failed') }
+    }
+
+    let files = []
+    try {
+      files = (await fsp.readdir(outDir)).filter((f) => /^page-\d+\.png$/.test(f)).sort()
+    } catch {
+      files = []
+    }
+    const sizes = Array.isArray(parsed.sizes) ? parsed.sizes : []
+    const pages = []
+    let totalBytes = 0
+    for (let i = 0; i < files.length; i += 1) {
+      const full = path.join(outDir, files[i])
+      try {
+        const st = await fsp.stat(full)
+        if (st.size > MAX_PDF_PAGE_BYTES) { pages.length = 0; break }
+        totalBytes += st.size
+        if (totalBytes > MAX_PDF_TOTAL_BYTES) break
+        const buf = await fsp.readFile(full)
+        const size = Array.isArray(sizes[i]) ? sizes[i] : [0, 0]
+        pages.push({ w: Number(size[0]) || 0, h: Number(size[1]) || 0, data: buf.toString('base64') })
+      } catch {
+        // 单页读失败就跳过，不影响其余页
+      }
+    }
+    await fsp.rm(outDir, { recursive: true, force: true }).catch(() => {})
+    if (pages.length === 0) return { ok: false, reason: 'empty-preview' }
+
+    const payload = { pages, total: Number(parsed.pages) || pages.length }
+    void fsp.writeFile(cacheFile, JSON.stringify(payload), 'utf8').catch(() => {})
+    void pruneCache()
+    return { ok: true, kind: 'pdf', pages: payload.pages, total: payload.total, cached: false, ms: Date.now() - started }
+  })()
+
+  inflight.set(key, job)
+  try {
+    return await job
+  } finally {
+    inflight.delete(key)
+  }
+}
+
 /**
  * 生成（或复用缓存的）SVG 预览。
  *
@@ -225,6 +324,7 @@ export async function renderPreview(absPath, config) {
   if (!stat.isFile() || stat.size <= 0) return { ok: false, reason: 'not-a-file' }
 
   const key = fingerprint(absPath, stat)
+  if (ext === '.pdf') return renderPdf(absPath, key, config)
   if (memory.has(key)) return { ok: true, svg: memory.get(key), cached: true }
 
   const cacheFile = path.join(CACHE_DIR, key + '.svg')

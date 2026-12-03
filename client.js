@@ -918,6 +918,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       drawingPreviewFailed: '这张图纸暂时无法预览',
       docPreviewHint: '点击预览',
       docPreviewLoading: '正在打开…',
+      docPreviewPages: '显示 {shown} / {total} 页',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
       inheritedDeleteWarn: '此文件继承自主线，删除将从源对话资产同步删除',
@@ -1461,6 +1462,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       drawingPreviewFailed: 'Preview is not available for this drawing',
       docPreviewHint: 'Click to preview',
       docPreviewLoading: 'Opening…',
+      docPreviewPages: 'Showing {shown} of {total} pages',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
       inheritedDeleteWarn: 'Inherited from the parent chat — deleting it will also remove it from the source chat’s assets',
@@ -3388,8 +3390,16 @@ async function encodeMaskPngBytes(imageData, width, height) {
   overflow: auto; background: #101319;
 }
 .dg-drawingImg { max-width: 100%; max-height: 100%; display: block; }
-/* PDF 用 Chromium 自带阅读器（iframe），要占满整块才能翻页 / 缩放 */
-.dg-drawingPdf { width: 100%; height: 100%; border: 0; background: #101319; }
+/* PDF 每页一张 PNG，竖排滚动；页面本身给白底和投影，翻页感更接近阅读器 */
+.dg-drawingPages {
+  width: 100%; height: 100%; overflow: auto;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: 12px;
+}
+.dg-drawingPage {
+  max-width: 100%; display: block; background: #fff;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .38);
+}
 .dg-drawingHint { padding: 18px; font-size: 13px; line-height: 1.7; opacity: .82; }
 
 /* ===== v0.17.0 轻提示：写进输入框的结果反馈 =====
@@ -11338,12 +11348,11 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * status: loading | ready | error
        */
       const [drawingPreview, setDrawingPreview] = React.useState(null)
-      const drawingUrlRef = React.useRef('')
+      // 一个预览可能有多张图（PDF 多页），所以按数组记 Blob URL，关闭时逐个释放。
+      const drawingUrlRef = React.useRef([])
       const closeDrawingPreview = React.useCallback(() => {
-        if (drawingUrlRef.current !== '') {
-          URL.revokeObjectURL(drawingUrlRef.current)
-          drawingUrlRef.current = ''
-        }
+        for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
+        drawingUrlRef.current = []
         setDrawingPreview(null)
       }, [])
       /** 返回 true 表示已接管（图纸类），false 表示调用方继续走原逻辑。 */
@@ -11351,7 +11360,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 图纸 / PDF 预览（2026-12-03 扩展）。
        *
        * DXF / DWG：宿主用 ezdxf 渲成 SVG（DWG 先经 accoreconsole 转 DXF），浮层里按图显示。
-       * PDF：不转图 —— 取原始字节交给 Chromium 自带阅读器（iframe），翻页和缩放都是原生的。
+       * PDF：宿主用 pypdfium2 每页渲一张 PNG（base64 内联），浮层里竖排。
+       *      不用 Electron 自带阅读器 —— 它受 webPreferences.plugins 控制，
+       *      宿主没开就是一片空白，前端还探测不到失败。
        *
        * 返回 true 表示这次点击已被接管，调用方不要再走图片查看器
        * （之前交付分区就是漏了这一步：点 dwg 进的是图片查看器，一片空白）。
@@ -11362,27 +11373,41 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         if (ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
         const title = String(item?.name ?? '')
         const mode = ext === '.pdf' ? 'pdf' : 'svg'
-        const showUrl = (url) => {
-          if (drawingUrlRef.current !== '') URL.revokeObjectURL(drawingUrlRef.current)
-          drawingUrlRef.current = url
-          setDrawingPreview({ title, mode, status: 'ready', url, message: '' })
+        const releaseUrls = () => {
+          for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
+          drawingUrlRef.current = []
         }
-        setDrawingPreview({ title, mode, status: 'loading', url: '', message: '' })
+        const showUrls = (urls, total) => {
+          releaseUrls()
+          drawingUrlRef.current = urls
+          setDrawingPreview({ title, mode, status: 'ready', urls, total: Math.max(total, urls.length), message: '' })
+        }
+        const pngUrlOf = (b64) => {
+          const bin = atob(String(b64 ?? ''))
+          const bytes = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+          return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+        }
+        setDrawingPreview({ title, mode, status: 'loading', urls: [], total: 0, message: '' })
         void (async () => {
           try {
-            if (mode === 'pdf') {
-              const raw = await fetchRaw(item.relPath, new AbortController().signal)
-              showUrl(URL.createObjectURL(new Blob([raw], { type: 'application/pdf' })))
-              return
-            }
             const r = await callHost('preview', { path: item.relPath })
             if (r?.ok !== true) {
-              setDrawingPreview({ title, mode, status: 'error', url: '', message: t('drawingPreviewFailed') })
+              setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
               return
             }
-            showUrl(URL.createObjectURL(new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' })))
+            if (r.kind === 'pdf' && Array.isArray(r.pages)) {
+              const urls = r.pages.map((p) => pngUrlOf(p?.data))
+              if (urls.length === 0) {
+                setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
+                return
+              }
+              showUrls(urls, Number(r.total) || urls.length)
+              return
+            }
+            showUrls([URL.createObjectURL(new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' }))], 1)
           } catch (error) {
-            setDrawingPreview({ title, mode, status: 'error', url: '', message: t('drawingPreviewFailed') })
+            setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
           }
         })()
         return true
@@ -13862,8 +13887,15 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               h('div', { className: 'dg-drawingHead', key: 'head' }, [
                 h('span', { className: 'dg-drawingTitle', key: 'title' }, drawingPreview.title),
                 drawingPreview.status === 'loading'
-                  ? h('span', { className: 'dg-drawingState', key: 'state' }, t('drawingPreviewLoading'))
-                  : null,
+                  ? h('span', { className: 'dg-drawingState', key: 'state' },
+                      t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading'))
+                  : (drawingPreview.mode === 'pdf' && Number(drawingPreview.total) > 1
+                      ? h('span', { className: 'dg-drawingState', key: 'state' },
+                          format(t('docPreviewPages'), {
+                            shown: (drawingPreview.urls || []).length,
+                            total: drawingPreview.total,
+                          }))
+                      : null),
                 h('button', {
                   type: 'button',
                   className: 'dg-btn',
@@ -13875,16 +13907,17 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               h('div', { className: 'dg-drawingBody', key: 'body' },
                 drawingPreview.status === 'ready'
                   ? (drawingPreview.mode === 'pdf'
-                      ? h('iframe', {
-                          className: 'dg-drawingPdf',
-                          key: 'pdf',
-                          src: drawingPreview.url,
-                          title: drawingPreview.title,
-                        })
+                      ? h('div', { className: 'dg-drawingPages', key: 'pages' },
+                          (drawingPreview.urls || []).map((url, index) => h('img', {
+                            className: 'dg-drawingPage',
+                            key: 'page-' + index,
+                            src: url,
+                            alt: drawingPreview.title + ' · ' + String(index + 1),
+                          })))
                       : h('img', {
                           className: 'dg-drawingImg',
                           key: 'img',
-                          src: drawingPreview.url,
+                          src: (drawingPreview.urls || [])[0],
                           alt: drawingPreview.title,
                         }))
                   : h('div', { className: 'dg-drawingHint', key: 'hint' },

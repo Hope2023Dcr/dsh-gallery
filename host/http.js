@@ -1578,7 +1578,17 @@ export function registerOpsRoute(ctx, config) {
                 error: { code: String(preview.reason ?? 'preview-failed'), message: '这张图纸暂时无法预览' },
               })
             }
-            return json({ ok: true, svg: preview.svg, cached: preview.cached === true, ms: preview.ms ?? 0 })
+            // 2026-12-03：PDF 不走 SVG，返回每页 PNG 的 base64（kind='pdf'）。
+            // 前端按 kind 决定渲染 <img> 列表还是单张 SVG。
+            return json({
+              ok: true,
+              svg: preview.svg,
+              kind: preview.kind === 'pdf' ? 'pdf' : 'svg',
+              pages: Array.isArray(preview.pages) ? preview.pages : undefined,
+              total: preview.total,
+              cached: preview.cached === true,
+              ms: preview.ms ?? 0,
+            })
           }
 
           // 在文件管理器中定位该文件（仅 Windows）

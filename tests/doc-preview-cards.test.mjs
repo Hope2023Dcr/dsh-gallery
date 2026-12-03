@@ -94,13 +94,25 @@ test('D3 PDF 走原生阅读器：MIME 必须是 application/pdf', () => {
   assert.equal(contentTypeFor('.dwg'), 'application/octet-stream', 'dwg 不归浏览器解析')
 })
 
-test('D4 前端：三个格式都交给文档预览接管', () => {
+test('D4 前端：三个格式都交给文档预览接管，PDF 按页显示', () => {
   assert.ok(CLIENT.includes("ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf'"),
     'dxf / dwg / pdf 都要进文档预览')
-  assert.ok(CLIENT.includes("const mode = ext === '.pdf' ? 'pdf' : 'svg'"), 'PDF 不走服务端转图')
-  assert.ok(CLIENT.includes('fetchRaw(item.relPath'), 'PDF 取原始字节交给浏览器')
-  assert.ok(CLIENT.includes("new Blob([raw], { type: 'application/pdf' })"))
-  assert.ok(CLIENT.includes("className: 'dg-drawingPdf'"), 'PDF 用 iframe 显示')
+  assert.ok(CLIENT.includes("const mode = ext === '.pdf' ? 'pdf' : 'svg'"), 'PDF 单独走一页一张图')
+  assert.ok(CLIENT.includes("r.kind === 'pdf' && Array.isArray(r.pages)"), 'PDF 取宿主渲好的每页图')
+  assert.ok(CLIENT.includes("type: 'image/png'"), '每页 PNG 用 Blob 装，避免超长 data URL')
+  assert.ok(CLIENT.includes("className: 'dg-drawingPages'"), '多页竖排显示')
+  assert.ok(CLIENT.includes('URL.revokeObjectURL'), '关闭浮层必须逐页释放 Blob URL')
+})
+
+test('D4b 宿主：PDF 用 pypdfium2 渲图，不赌 Electron 自带阅读器', () => {
+  const PREVIEW = fs.readFileSync(path.join(ROOT, 'host', 'preview.js'), 'utf8')
+  const PY = fs.readFileSync(path.join(ROOT, 'host', 'preview_render.py'), 'utf8')
+  assert.ok(PREVIEW.includes("new Set(['.dxf', '.dwg', '.pdf'])"), 'PDF 要在预览白名单里')
+  assert.ok(PREVIEW.includes("if (ext === '.pdf') return renderPdf("), 'PDF 走独立分支')
+  assert.ok(PREVIEW.includes('MAX_PDF_TOTAL_BYTES'), '多页要设总量上限，别把响应体拖爆')
+  assert.ok(PY.includes('--pdf'), '渲染脚本要支持 PDF 模式')
+  assert.ok(PY.includes('import pypdfium2'), '用 PDFium 渲染')
+  assert.ok(!CLIENT.includes("className: 'dg-drawingPdf'"), '已放弃 iframe 方案')
 })
 
 test('D5 图纸 / PDF 卡不再让 <img> 去 fetchRaw', () => {
