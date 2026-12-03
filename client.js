@@ -916,6 +916,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
       referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与本次产出分开',
       drawingPreviewLoading: '正在生成图纸预览…',
       drawingPreviewFailed: '这张图纸暂时无法预览',
+      docPreviewHint: '点击预览',
+      docPreviewLoading: '正在打开…',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
       inheritedDeleteWarn: '此文件继承自主线，删除将从源对话资产同步删除',
@@ -1457,6 +1459,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
       referencedHint: 'Files the agent only viewed in this chat, with no write evidence',
       drawingPreviewLoading: 'Generating drawing preview…',
       drawingPreviewFailed: 'Preview is not available for this drawing',
+      docPreviewHint: 'Click to preview',
+      docPreviewLoading: 'Opening…',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
       inheritedDeleteWarn: 'Inherited from the parent chat — deleting it will also remove it from the source chat’s assets',
@@ -2985,6 +2989,16 @@ async function encodeMaskPngBytes(imageData, width, height) {
   line-height: 1.5;
 }
 .dg-placeholder code { color: var(--dsw-alias-label-primary); word-break: break-all; }
+/* 2026-12-03：图纸 / PDF 卡的类型占位。这三个格式不是图片，<img> 永远加载不出来，
+   与其留一块空白，不如直接告诉老板「这是什么、点了能看」。 */
+.dg-docThumb {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; width: 100%; height: 100%;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+}
+.dg-docExt { font-size: 18px; font-weight: 600; letter-spacing: .08em; opacity: .62; }
+.dg-docHint { font-size: 11px; opacity: .55; }
 .dg-meta { padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .dg-name { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dg-dim { font-size: 11px; color: var(--dsw-alias-label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3374,6 +3388,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
   overflow: auto; background: #101319;
 }
 .dg-drawingImg { max-width: 100%; max-height: 100%; display: block; }
+/* PDF 用 Chromium 自带阅读器（iframe），要占满整块才能翻页 / 缩放 */
+.dg-drawingPdf { width: 100%; height: 100%; border: 0; background: #101319; }
 .dg-drawingHint { padding: 18px; font-size: 13px; line-height: 1.7; opacity: .82; }
 
 /* ===== v0.17.0 轻提示：写进输入框的结果反馈 =====
@@ -6990,9 +7006,14 @@ ${absPath}
     }
 
     /** 单张缩略图卡片：独立加载、独立失败，互不影响。 */
-    function Card({ item, t, onOpen, limiter, onContextMenu, onDoubleClick, nameCounts }) {
+    function Card({ item, t, onOpen, onPreviewDoc, limiter, onContextMenu, onDoubleClick, nameCounts }) {
       const [state, setState] = React.useState({ status: 'pending' })
       const [node, setNode] = React.useState(null)
+      // 2026-12-03：图纸 / PDF 不是图片，不能让 <img> 去 fetchRaw —— 那段必然失败，
+      // 卡片会空白重试三次（老板截图里 dwg 卡片就是空的）。改成类型占位，点击走文档预览。
+      const rawExt = String(item?.extension ?? '').toLowerCase()
+      const cardExt = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
+      const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || cardExt === '.pdf'
       // v0.17.0：单击延迟计时器（双击时取消，避免「闪一下大图」）
       const clickTimer = React.useRef(null)
       React.useEffect(() => () => {
@@ -7001,6 +7022,10 @@ ${absPath}
 
       React.useEffect(() => {
         if (node === null) return undefined
+        if (isDocCard) {
+          setState({ status: 'doc' })
+          return undefined
+        }
         let cancelled = false
         let started = false
         let sourceUrl = null
@@ -7070,7 +7095,7 @@ ${absPath}
           observer.disconnect()
           cleanup()
         }
-      }, [node, item.relPath, limiter])
+      }, [node, item.relPath, limiter, isDocCard])
 
       // v1.6.8：交付项的宽高可能缺失（null/undefined）；旧判断 `!== null`
       // 会让 undefined 漏过去，format 后显示成 `(w) × (h)`。必须是有效正数才显示。
@@ -7102,16 +7127,21 @@ ${absPath}
         // 若立即开查看器，用户会看到「闪一下大图又被关掉」。
         // 第二次 click（event.detail > 1）取消计时器 → 查看器从未打开。
         onClick: (event) => {
-          if (typeof onDoubleClick !== 'function') { onOpen(item, event.currentTarget); return }
+          const anchor = event.currentTarget
+          // 图纸 / PDF：交给文档预览浮层，别开图片查看器
+          const openOne = () => {
+            if (isDocCard && typeof onPreviewDoc === 'function') { onPreviewDoc(item); return }
+            onOpen(item, anchor)
+          }
+          if (typeof onDoubleClick !== 'function') { openOne(); return }
           if (event.detail > 1) {
             if (clickTimer.current !== null) { clearTimeout(clickTimer.current); clickTimer.current = null }
             return
           }
           if (clickTimer.current !== null) clearTimeout(clickTimer.current)
-          const anchor = event.currentTarget
           clickTimer.current = setTimeout(() => {
             clickTimer.current = null
-            onOpen(item, anchor)
+            openOne()
           }, 220)
         },
         // v0.17.0：双击 → 把「文件名 + 绝对路径 + 主遮罩」写进输入框草稿
@@ -7143,10 +7173,15 @@ ${absPath}
                 height: THUMB_SIZE,
                 'data-gallery-thumb-raw': state.thumbFallback ? '1' : undefined,
               })
-            : h('div', { className: 'dg-placeholder', 'data-gallery-placeholder': state.status },
-                state.status === 'failed'
-                  ? [h('div', { key: 'msg' }, t('thumbFailed')), h('code', { key: 'name' }, item.name)]
-                  : t('loading')),
+            : state.status === 'doc'
+              ? h('div', { className: 'dg-docThumb', 'data-gallery-doc': cardExt.slice(1) }, [
+                  h('span', { className: 'dg-docExt', key: 'ext' }, cardExt.slice(1).toUpperCase()),
+                  h('span', { className: 'dg-docHint', key: 'hint' }, t('docPreviewHint')),
+                ])
+              : h('div', { className: 'dg-placeholder', 'data-gallery-placeholder': state.status },
+                  state.status === 'failed'
+                    ? [h('div', { key: 'msg' }, t('thumbFailed')), h('code', { key: 'name' }, item.name)]
+                    : t('loading')),
         ),
         h('div', { className: 'dg-meta', key: 'meta' }, [
           // v1.6.3：同名提醒放在文件名上方，只在重名时出现；目录用琥珀色，
@@ -11312,25 +11347,42 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         setDrawingPreview(null)
       }, [])
       /** 返回 true 表示已接管（图纸类），false 表示调用方继续走原逻辑。 */
+      /**
+       * 图纸 / PDF 预览（2026-12-03 扩展）。
+       *
+       * DXF / DWG：宿主用 ezdxf 渲成 SVG（DWG 先经 accoreconsole 转 DXF），浮层里按图显示。
+       * PDF：不转图 —— 取原始字节交给 Chromium 自带阅读器（iframe），翻页和缩放都是原生的。
+       *
+       * 返回 true 表示这次点击已被接管，调用方不要再走图片查看器
+       * （之前交付分区就是漏了这一步：点 dwg 进的是图片查看器，一片空白）。
+       */
       const openDrawingPreview = React.useCallback((abs, item) => {
-        const ext = String(item?.extension ?? '').toLowerCase()
-        if (ext !== '.dxf' && ext !== '.dwg') return false
+        const rawExt = String(item?.extension ?? '').toLowerCase()
+        const ext = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
+        if (ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
         const title = String(item?.name ?? '')
-        setDrawingPreview({ title, status: 'loading', url: '', message: '' })
+        const mode = ext === '.pdf' ? 'pdf' : 'svg'
+        const showUrl = (url) => {
+          if (drawingUrlRef.current !== '') URL.revokeObjectURL(drawingUrlRef.current)
+          drawingUrlRef.current = url
+          setDrawingPreview({ title, mode, status: 'ready', url, message: '' })
+        }
+        setDrawingPreview({ title, mode, status: 'loading', url: '', message: '' })
         void (async () => {
           try {
-            const r = await callHost('preview', { path: item.relPath })
-            if (r?.ok !== true) {
-              setDrawingPreview({ title, status: 'error', url: '', message: t('drawingPreviewFailed') })
+            if (mode === 'pdf') {
+              const raw = await fetchRaw(item.relPath, new AbortController().signal)
+              showUrl(URL.createObjectURL(new Blob([raw], { type: 'application/pdf' })))
               return
             }
-            const blob = new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' })
-            const url = URL.createObjectURL(blob)
-            if (drawingUrlRef.current !== '') URL.revokeObjectURL(drawingUrlRef.current)
-            drawingUrlRef.current = url
-            setDrawingPreview({ title, status: 'ready', url, message: '' })
+            const r = await callHost('preview', { path: item.relPath })
+            if (r?.ok !== true) {
+              setDrawingPreview({ title, mode, status: 'error', url: '', message: t('drawingPreviewFailed') })
+              return
+            }
+            showUrl(URL.createObjectURL(new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' })))
           } catch (error) {
-            setDrawingPreview({ title, status: 'error', url: '', message: t('drawingPreviewFailed') })
+            setDrawingPreview({ title, mode, status: 'error', url: '', message: t('drawingPreviewFailed') })
           }
         })()
         return true
@@ -13228,6 +13280,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 // v0.16.2：把这张图所属的组带给查看器，裁剪产物要落回同一个对话
                 openViewer(pos, anchorEl ?? null, list, false, { sessionId: groupKey, title: groupMeta?.title ?? '' })
               },
+              // 2026-12-03：全局分组里的图纸 / PDF 也走文档预览
+              onPreviewDoc: (target) => { openDrawingPreview(target?.absPath ?? '', target) },
             }), item, `${groupKey}:${item.relPath}`)
           }
 
@@ -13615,6 +13669,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     key: item.relPath, item, t, limiter: limiter.current,
                     nameCounts: new Map(),
                     onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                    // 2026-12-03：交付 / 引用里的 dwg、dxf、pdf 由文档预览接管，
+                    // 不能再落到图片查看器（老板点 dwg 一片空白就是这个原因）。
+                    onPreviewDoc: (target) => { openDrawingPreview(target?.absPath ?? '', target) },
                     onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
                     onContextMenu: openContextMenu,
                   })
@@ -13650,6 +13707,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     key: item.relPath, item, t, limiter: limiter.current,
                     nameCounts: new Map(),
                     onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
+                    // 2026-12-03：交付 / 引用里的 dwg、dxf、pdf 由文档预览接管，
+                    // 不能再落到图片查看器（老板点 dwg 一片空白就是这个原因）。
+                    onPreviewDoc: (target) => { openDrawingPreview(target?.absPath ?? '', target) },
                     onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
                     onContextMenu: openContextMenu,
                   })
@@ -13814,15 +13874,22 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               ]),
               h('div', { className: 'dg-drawingBody', key: 'body' },
                 drawingPreview.status === 'ready'
-                  ? h('img', {
-                      className: 'dg-drawingImg',
-                      key: 'img',
-                      src: drawingPreview.url,
-                      alt: drawingPreview.title,
-                    })
+                  ? (drawingPreview.mode === 'pdf'
+                      ? h('iframe', {
+                          className: 'dg-drawingPdf',
+                          key: 'pdf',
+                          src: drawingPreview.url,
+                          title: drawingPreview.title,
+                        })
+                      : h('img', {
+                          className: 'dg-drawingImg',
+                          key: 'img',
+                          src: drawingPreview.url,
+                          alt: drawingPreview.title,
+                        }))
                   : h('div', { className: 'dg-drawingHint', key: 'hint' },
                       drawingPreview.status === 'loading'
-                        ? t('drawingPreviewLoading')
+                        ? t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading')
                         : drawingPreview.message)),
             ]),
           ])

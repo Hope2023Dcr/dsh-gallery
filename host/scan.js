@@ -272,6 +272,9 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
 
 const DELIVERY_MEDIA_EXTS = new Set([...VIEW_IMAGE_EXTS, ...VIDEO_EXTS, '.m4a', '.wav', '.mp3', '.aac', '.flac', '.ogg', '.wma'])
 
+// 2026-12-03：写文件过程中的临时页，不是产出（.tmp 是老板实测那张噪音的来源）。
+const TEMP_FILE_EXTS = new Set(['.tmp', '.temp', '.part', '.partial', '.crdownload', '.download', '.filepart'])
+
 /**
  * 2026-12-02：把「本次产出」和「Agent 读过的引用」彻底分开。
  *
@@ -297,6 +300,11 @@ function describeOutsideAsset(abs, meta = {}) {
   if (meta.allowOld !== true && presentedAt === 0 && Number(meta.sessionStartMs) > 0 && st.mtimeMs < meta.sessionStartMs) return null
   const ext = path.extname(abs).toLowerCase()
   if (ext === '') return null
+  // 2026-12-03：工具落盘中间页不是产出。
+  // 老板实测「本次产出」第一张是 18cf6cb5-….tmp（工具写文件的临时页，present 顺手带上来的），
+  // 出现在资产台既无用又难解释。按扩展名过滤即可 —— 不按「Temp 目录」判，
+  // 那会把测试夹具和「真的在临时目录里干活」的对话一并误杀。
+  if (TEMP_FILE_EXTS.has(ext)) return null
   const isVideo = VIDEO_EXTS.includes(ext)
   const isAudio = AUDIO_EXTS.includes(ext)
   const isImage = VIEW_IMAGE_EXTS.has(ext)
