@@ -42,6 +42,22 @@ const listCache = new Map()
 const listInflight = new Map()
 
 /**
+ * 2026-12-03：列表缓存按「过期 + 容量」清一遍。
+ *
+ * 缓存键里加了变动版本号之后，每来一批新文件就是一个新键；原来只有写操作
+ * 才 clear，长期跑下来旧键会一直挂着（每条都含整份 slim 列表）。这里在每次
+ * 查询前顺手清过期项，再按容量封顶，避免内存随产出次数线性增长。
+ */
+function pruneListCache(now = Date.now()) {
+  for (const [key, hit] of listCache) {
+    if (now - Number(hit?.at ?? 0) >= LIST_CACHE_MS) listCache.delete(key)
+  }
+  if (listCache.size <= 16) return
+  const byAge = [...listCache.entries()].sort((a, b) => Number(a[1]?.at ?? 0) - Number(b[1]?.at ?? 0))
+  for (const [key] of byAge.slice(0, listCache.size - 16)) listCache.delete(key)
+}
+
+/**
  * v1.6.9：present 到产出根之外的交付（老板把 I 盘工作目录里的图 present 出来）
  * 不落在任何扫描根里，changeTracker 的 fs.watch 完全看不到 —— 前端每秒问一次
  * 「变了没」，答案永远是 unchanged，面板就卡在打开那一刻的空结果上。
@@ -148,11 +164,33 @@ async function derivedStamp(resolved) {
   return parts.join('-')
 }
 
+/**
+ * 变动合并窗口（v1.7.0）。
+ *
+ * 原来是「版本号直接进缓存键」—— 每变一次缓存就换一份，等于缓存永远不命中。
+ * agent 一次产出常常连写好几个文件，前端就跟着发起 3~5 次全量扫描，
+ * 每次都从零扫全库；这是「用起来发卡」的主要来源。
+ *
+ * 现在按 500ms 分桶：同一窗口里的连续变动只触发一次重扫。
+ * 代价是最多 500ms 的陈旧 —— 人手感知不到，换来的是扫描次数成倍下降。
+ */
+const CHANGE_BUCKET_MS = 500
+function changeBucket() {
+  if (changeTracker === null) return 0
+  const at = Number(changeTracker.lastChangeAt) || 0
+  if (at === 0) return 0
+  return Math.floor(at / CHANGE_BUCKET_MS)
+}
+
 /** 全量分组缓存的键：配置 / 根目录 / 设置文件 / 派生登记变了都必须换一份。 */
 function groupsCacheKey(kind, scope, sessionId, resolved, settingsStamp, derived) {
   return JSON.stringify([kind, scope, sessionId, resolved.roots,
     resolved.windowHours, resolved.maxDepth, resolved.maxItems, settingsStamp,
-    derived ?? ''])
+    derived ?? '',
+    // 2026-12-03：目录变动也要算进来。往对话产出目录里拷 / 删文件只会动这个，
+    // 目录本身没有「设置文件 mtime」这类指纹；不带进键的话旧缓存会原样返回，
+    // 界面看着就像没刷新。v1.7.0 起用 500ms 分桶，连续变动只重扫一次。
+    changeBucket()])
 }
 
 /** 只裁每组明细，不动整组计数：counts / fileCount 仍是全量，顶部数字才对得上。 */
@@ -808,9 +846,13 @@ export function registerOpsRoute(ctx, config) {
                 resolved.maxItems, settingsStamp, derived,
                 // v1.6.9：present 交付不触发 fs.watch，用日志里的交付条数做缓存指纹
                 scope === 'session' ? await presentedCountOf(sessionId) : 0,
+                // 2026-12-03：目录变动也要算 —— 拷入 / 删除文件只动它，
+                // 没有别的指纹可用。v1.7.0 起按 500ms 分桶，见 changeBucket()。
+                changeBucket(),
                 filterLabel, filterCategory, filterAction, filterExt,
                 filterQuery, filterLimit,
               ])
+              pruneListCache()
               const hit = listCache.get(cacheKey)
               if (hit !== undefined && Date.now() - hit.at < LIST_CACHE_MS) return json(hit.value)
               const inflight = listInflight.get(cacheKey)
@@ -818,6 +860,14 @@ export function registerOpsRoute(ctx, config) {
 
               const task = scanGallery(config, kind, scope, sessionId, body?.page)
                 .then((value) => {
+                  // 2026-12-03：扫描顺手算出「本对话在产出根外的工作目录」，
+                  // 这里同步给变动监听挂上 fs.watch —— 老板往这些目录拷 / 删文件，
+                  // 面板要立刻变，而不是等兜底轮询（原来虚拟根根本没人盯）。
+                  if (changeTracker !== null) {
+                    try {
+                      changeTracker.syncExtraRoots(value?.outsideDirs?.dirs, value?.outsideDirs?.sessionId)
+                    } catch { /* 监听失败不影响列表 */ }
+                  }
                   // ── v0.16.4：按条件过滤 ────────────────────────────
                   // 判定动作来自 marks 文件；手动标签已在 scan 阶段
                   // 覆写到 item.category，所以这里直接用 category 即可。

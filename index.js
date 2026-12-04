@@ -110,7 +110,7 @@ export function apply(ctx, config) {
     const tracker = createChangeTracker({ roots, sessionOfPath })
     const n = tracker.start()
     setChangeTracker(tracker)
-    ctx?.logger?.info?.(`dsh-gallery: 资产变动监听已启动（${n}/${roots.length} 个产出根）`)
+    ctx?.logger?.info?.(`dsh-gallery: 资产变动监听已启动（${n}/${roots.length} 个产出根；对话工作目录随扫描动态挂载）`)
     // 插件卸载时停掉监听
     if (typeof ctx?.effect === 'function') {
       ctx.effect(() => () => { try { tracker.stop() } catch { /* 忽略 */ } })

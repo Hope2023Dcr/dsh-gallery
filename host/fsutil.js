@@ -18,12 +18,21 @@ export function arrayOfStrings(value, fallback) {
   return cleaned.length > 0 ? cleaned : [...fallback]
 }
 
-/** Windows 路径比较统一小写；用于「必须在根目录内」的判定。 */
-
+/**
+ * Windows 路径比较统一小写；用于「必须在根目录内」的判定。
+ *
+ * 2026-12-03：分隔符必须先归一。老板配置里根写的是 `G:/DSH产出`（正斜杠），
+ * 而 `path.resolve()` 产出的是 `G:\DSH产出\...`（反斜杠）；旧实现直接拿两种
+ * 形态做前缀比较 → `G:\DSH产出\x` 不以 `G:/DSH产出\` 开头，恒判「不在根内」，
+ * 于是文件卡片的 raw / preview 全部 404，只剩 DWG/TXT 占位（老板截图）。
+ * 统一成 `/` 再比，两种写法结果一致；盘符边界靠 `a + '/'` 保证，
+ * `G:` 不会误匹配 `G:\其他盘目录`（`G:x`）。
+ */
 export function isInside(root, target) {
-  const a = root.toLowerCase().replace(/[\\/]+$/, '')
-  const b = target.toLowerCase().replace(/[\\/]+$/, '')
-  return b === a || b.startsWith(a + '\\') || b.startsWith(a + '/')
+  const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
+  const a = norm(root)
+  const b = norm(target)
+  return b === a || b.startsWith(a + '/')
 }
 
 /** 只读图片头部若干字节，用于解析尺寸；失败返回 null。 */
