@@ -4,6 +4,30 @@
 > `1.6.9`（2026-12-02）备料完成但**从未发布**，内容已全部并入 `1.7.0`，不再单独发版。
 > npm 上的上一个公开版本是 **`1.6.8`**；本版 **`1.7.0`** 是它的直连增量。本文件保留 1.6.6 及更早条目以便对照。
 
+## v1.7.3 · txt/csv 等文本也走原生预览（2026-12-04）
+
+> 前端改动，Ctrl+R 即可生效。
+
+### 修复：只有 md 能开，txt 还是黑底浮层
+
+1.7.2 修好了 ctx.get 取服务，但老板实测 txt 仍进黑底浮层。读 app.asar 查宿主
+document tab 的真实判定，发现根因：
+
+- 宿主 `textBodyDefinition` 的 `extensions: []` 是空的 —— txt 走的是宿主 tab 的
+  **text 兜底渲染器**，根本不进 `documentPreviews.candidates()` 注册表。
+- 所以 `candidates(path).length > 0` 不能当「宿主能不能开」的判据：md 匹配到渲染器，
+  txt 匹配不到但宿主照样能开，1.7.2 误判成打不开 → 回退浮层。
+
+判定改为对齐宿主 tab 的真实逻辑：
+
+1. dxf / dwg → 插件 SVG 浮层（宿主没有矢量渲染器，老板明确要求保留放大能力）。
+2. 注册表匹配到渲染器（md / pdf / office / 代码…）→ 宿主原生。
+3. 注册表没匹配但不是 unviewable 二进制（txt / csv / 无扩展名…）→ 宿主有 text 兜底，
+   仍走原生。
+4. unviewable 二进制（mp4 / zip / docx…）→ 宿主打不开，插件兜底。
+
+unviewable 清单与宿主 app.asar 的 `UNVIEWABLE_BINARY_EXTENSIONS` 一一对齐。
+验证：md / txt / csv / 无扩展名 → 原生；dxf / dwg / mp4 / zip → 插件路径。
 ## v1.7.2 · 原生预览真生效（2026-12-04）
 
 > 前端改动，Ctrl+R 即可生效。

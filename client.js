@@ -13526,16 +13526,43 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           // 2026-12-04 老板拍板：不同文件查看方式不同 ——
           // 宿主原生右侧栏能预览的（md / pdf / 文本 / office / excel / 图片…），
           // 一律调宿主右侧栏的 documentpreview 打开（有正规的 markdown 渲染、翻页缩放）；
-          // 宿主打不开的（dxf / dwg 图纸等宿主没有渲染器的）才走插件自己的浮层。
-          // 「能不能开」用宿主的渲染器注册表按扩展名判定，不自己维护扩展名清单。
+          // 宿主打不开的（dxf / dwg 图纸等）才走插件自己的浮层。
+          //
+          // v1.7.3：判定对齐宿主 document tab 的真实逻辑（读 app.asar 确认）：
+          //   宿主 candidates(path) 只返回「显式声明扩展名」的渲染器；txt 靠的是
+          //   textBodyDefinition（extensions: []）兜底，candidates 对它返回空。
+          //   宿主 tab 的真实判定是：匹配到渲染器 → 用它；否则只要不是 unviewable
+          //   二进制，就追加 text 兜底渲染器。所以 candidates 空 ≠ 宿主打不开。
+          //   这里复刻同一判定：dxf/dwg 留给插件 SVG 浮层；unviewable 二进制走兜底；
+          //   其余（含 txt / csv / 无扩展名文本）一律走宿主原生。
           const fileName = abs.split(/[\\/]/).pop() ?? ''
+          const ext = (fileName.match(/\.([^.]+)$/)?.[1] ?? '').toLowerCase()
+          // 图纸：宿主没有矢量渲染器，保留插件 SVG 浮层（滚轮放大）。
+          const DRAWING_EXTS = new Set(['dxf', 'dwg'])
+          // 宿主 documentpreview 明确打不开的二进制/媒体（与 app.asar 的
+          // UNVIEWABLE_BINARY_EXTENSIONS 对齐，宿主此时不会加 text 兜底）。
+          const UNVIEWABLE_EXTS = new Set([
+            'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'wmv', 'm4v',
+            'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus',
+            'zip', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar', 'tar', 'jar',
+            'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp',
+            'pages', 'numbers', 'exe', 'dll', 'so', 'dylib', 'bin', 'o', 'class',
+            'pyc', 'wasm', 'ttf', 'otf', 'woff', 'woff2', 'eot', 'dmg', 'iso', 'img',
+            'sqlite', 'db', 'psd', 'ai', 'sketch', 'tiff', 'tif', 'heic', 'heif', 'avif',
+          ])
           let nativePreview = false
-          try {
-            const registry = ctxRef.current?.get?.('documentPreviews', false)
-            nativePreview = typeof registry?.candidates === 'function'
-              && registry.candidates(fileName).length > 0
-          } catch (error) {
-            console.warn('dsh-gallery: 宿主渲染器注册表不可用，按打不开处理', error)
+          if (!DRAWING_EXTS.has(ext)) {
+            try {
+              const registry = ctxRef.current?.get?.('documentPreviews', false)
+              const matched = typeof registry?.candidates === 'function'
+                ? registry.candidates(fileName).length > 0
+                : false
+              // 匹配到渲染器 → 原生；没匹配但宿主有 text 兜底（非 unviewable）→ 也原生。
+              nativePreview = matched || !UNVIEWABLE_EXTS.has(ext)
+            } catch (error) {
+              console.warn('dsh-gallery: 宿主渲染器注册表不可用，按可用兜底处理', error)
+              nativePreview = !UNVIEWABLE_EXTS.has(ext)
+            }
           }
           if (nativePreview) {
             // 地址用「文件归属会话」的 id：对话即根，宿主按该会话的工作目录解析并限权，
