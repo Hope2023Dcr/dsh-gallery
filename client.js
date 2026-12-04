@@ -13531,7 +13531,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           const fileName = abs.split(/[\\/]/).pop() ?? ''
           let nativePreview = false
           try {
-            const registry = ctxRef.current?.documentPreviews
+            const registry = ctxRef.current?.get?.('documentPreviews', false)
             nativePreview = typeof registry?.candidates === 'function'
               && registry.candidates(fileName).length > 0
           } catch (error) {
@@ -13544,7 +13544,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             const ownerSid = String(target?.sessionId ?? '') !== '' ? String(target.sessionId) : sessionId
             const address = sessionFileAddressOf(ownerSid, abs)
             try {
-              ctxRef.current.sidebarRight.openResource(address)
+              const ret = ctxRef.current.sidebarRight.openResource(address)
+              // 真宿主的 openResource 是异步的：workspace 外文件会 reject（outside-workspace），
+              // 同步 try/catch 抓不到。这里必须接住 Promise 失败并回退插件浮层，
+              // 否则点 md 会「什么都没发生」（v1.7.1 实测坑）。
+              if (ret !== null && typeof ret === 'object' && typeof ret.then === 'function') {
+                void ret.catch((error) => {
+                  console.error('dsh-gallery: 侧栏预览失败，回退插件浮层', error, address)
+                  openDrawingPreview(abs, target)
+                })
+              }
               return
             } catch (error) {
               console.error('dsh-gallery: 侧栏预览失败，回退插件浮层', error, address)

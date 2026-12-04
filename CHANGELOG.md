@@ -4,6 +4,23 @@
 > `1.6.9`（2026-12-02）备料完成但**从未发布**，内容已全部并入 `1.7.0`，不再单独发版。
 > npm 上的上一个公开版本是 **`1.6.8`**；本版 **`1.7.0`** 是它的直连增量。本文件保留 1.6.6 及更早条目以便对照。
 
+## v1.7.2 · 原生预览真生效（2026-12-04）
+
+> 前端改动，Ctrl+R 即可生效。
+
+### 修复：1.7.1 在真宿主里点 md 仍然进黑底浮层
+
+1.7.1 的验证台通过了，但真宿主 Ctrl+R / 重启后点 md 依旧是插件黑底浮层。诊断条抓到现场：
+`ctx.documentPreviews === undefined`。根因是 cordis 的服务**只通过 `ctx.get(name)` 取**，
+不是 `ctx[name]` 直接属性；验证台当时把服务 mock 成 ctx 属性，掩盖了这个差异。
+
+- 改用 `ctx.get('documentPreviews', false)` 取宿主渲染器注册表（`strict=false` 避免加载时序问题）。
+- 顺带补上异步失败回退：真宿主的 `openResource` 返回 Promise，workspace 外文件会 reject，
+  原来同步 try/catch 抓不到、点了没反应；现在接住 Promise 失败并回退插件浮层。
+- 验证台的 ctx 桩补 `get(name)`、mock `openResource` 改返回 Promise，并加 `?native=none` / 
+  `?nativefail=1` 两个开关，专门覆盖「服务拿不到」和「异步失败」两条以前测不到的路径。
+
+老板实测：真宿主 Ctrl+R 后点 md 已能走原生右侧栏。
 ## v1.7.1 · 点击查看各归各位（2026-12-04）
 
 > 改了前端，Ctrl+R 即可生效（不涉及 host）。
