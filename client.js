@@ -68,6 +68,10 @@ const DG_FTYPE_BY_EXT = new Map([
   ['.txt', 'text'], ['.rtf', 'text'],
   ['.scr', 'text'], ['.lsp', 'text'], ['.bas', 'text'],
   ['.csv', 'sheet'], ['.tsv', 'sheet'], ['.xls', 'sheet'], ['.xlsx', 'sheet'],
+  // v1.8.0：PPT 从「文档蓝」里拆出来单独一色（橙）——老板第三轮反馈
+  // 「不同类型文件名称分色没有很好的分开」，Word / Excel / PPT 三种最常用的
+  // 办公格式必须一眼分得清，挤在同一个蓝里等于没分。
+  ['.ppt', 'ppt'], ['.pptx', 'ppt'], ['.pps', 'ppt'], ['.ppsx', 'ppt'],
   ['.pdf', 'pdf'],
   ['.dxf', 'drawing'], ['.dwg', 'drawing'], ['.skp', 'drawing'],
 ])
@@ -1230,9 +1234,15 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideHint: '把选中的全部文件从列表隐藏（不动文件，可在设置里恢复）',
       ctxUnhide: '取消隐藏',
       ctxReveal: '打开文件所在位置',
+      revealFailed: '打不开所在位置：{message}',
       ctxOpenInCad: '用 AutoCAD 打开',
       cadOpenOk: '已交给 AutoCAD 打开',
       cadOpenFailed: '打开失败：{message}',
+      // v1.8.0：所有文件都能交给系统默认程序（PPT → PowerPoint/WPS、PSD → PS…）
+      ctxOpenWithApp: '用本机程序打开',
+      openWithAppOk: '已交给本机程序打开',
+      openWithAppFailed: '打开失败：{message}',
+      noPreviewCopied: '这个格式没有可预览的内容，已把路径写进输入框',
       ctxCopy: '写进输入框',
       ctxDelete: '删除文件',
       ctxDeleteSelected: '删除选中的 {n} 个文件',
@@ -1790,9 +1800,14 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideHint: 'Hide every selected file from the list (files untouched; restore in settings)',
       ctxUnhide: 'Unhide',
       ctxReveal: 'Open file location',
+      revealFailed: 'Could not reveal: {message}',
       ctxOpenInCad: 'Open in AutoCAD',
       cadOpenOk: 'Opened with AutoCAD',
       cadOpenFailed: 'Could not open: {message}',
+      ctxOpenWithApp: 'Open with default app',
+      openWithAppOk: 'Opened with default app',
+      openWithAppFailed: 'Could not open: {message}',
+      noPreviewCopied: 'No preview for this format; path written into the chat input',
       ctxCopy: 'Write into chat input',
       ctxDelete: 'Delete file',
       ctxDeleteSelected: 'Delete {n} selected files',
@@ -3108,6 +3123,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
   padding: 10px 12px; width: 100%; height: 100%; box-sizing: border-box; overflow: hidden;
   font-size: 11px; line-height: 1.55; text-align: left; white-space: pre-wrap; word-break: break-all;
   font-family: ui-monospace, Consolas, 'Microsoft YaHei', monospace;
+  /* v1.8.0：xlsx 用制表符对齐列，默认 tab-size 8 会把表格撑得太散 */
+  tab-size: 4;
   color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2);
 }
 .dg-drawingText {
@@ -3125,50 +3142,59 @@ async function encodeMaskPngBytes(imageData, width, height) {
   align-self: flex-start;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 1px 6px;
+  padding: 1px 6px 1px 5px;
   border-radius: 4px;
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.5;
-  /* 格式色 70% + 正文色：整行已铺淡底，这里只加强文字对比 */
-  color: color-mix(in srgb, var(--dg-ftype, #7b8494) 70%, var(--dsw-alias-label-primary, currentColor));
+  /* v1.8.0（老板第三轮）：文字本身直接染格式色，不再靠「淡底 + 黑字」暗示类型。
+     88% 格式色 + 12% 正文色 —— 既保留格式色的辨识度，又不至于在深色主题下发飘。 */
+  color: color-mix(in srgb, var(--dg-ftype, #64748b) 88%, var(--dsw-alias-label-primary, currentColor));
 }
-/* 格式配色：只改 --dg-ftype 一个变量，底色/文字自动跟着走 */
-.dg-name--file[data-gallery-ftype="doc"]     { --dg-ftype: #4c8dff; }
-.dg-name--file[data-gallery-ftype="text"]    { --dg-ftype: #e08a2e; }
-.dg-name--file[data-gallery-ftype="sheet"]   { --dg-ftype: #12a594; }
-.dg-name--file[data-gallery-ftype="pdf"]     { --dg-ftype: #e0544e; }
-.dg-name--file[data-gallery-ftype="drawing"] { --dg-ftype: #e08a2e; }
-.dg-name--file[data-gallery-ftype="video"]   { --dg-ftype: #8b5cf6; }
-.dg-name--file[data-gallery-ftype="audio"]   { --dg-ftype: #c25bd0; }
-.dg-name--file[data-gallery-ftype="other"]   { --dg-ftype: #7b8494; }
+/* 格式配色：只改 --dg-ftype 一个变量，底色/文字自动跟着走。
+   v1.8.0 重配：九个色相拉开（蓝 / 绿 / 橙 / 红 / 青 / 紫 / 玫红 / 金 / 灰），
+   原来 doc 与 sheet 都偏冷、drawing 与 text 同为橙，扫一眼分不出来。 */
+.dg-name--file[data-gallery-ftype="doc"]     { --dg-ftype: #2563eb; }
+.dg-name--file[data-gallery-ftype="text"]    { --dg-ftype: #0891b2; }
+.dg-name--file[data-gallery-ftype="sheet"]   { --dg-ftype: #059669; }
+.dg-name--file[data-gallery-ftype="ppt"]     { --dg-ftype: #ea580c; }
+.dg-name--file[data-gallery-ftype="pdf"]     { --dg-ftype: #dc2626; }
+.dg-name--file[data-gallery-ftype="drawing"] { --dg-ftype: #7c3aed; }
+.dg-name--file[data-gallery-ftype="video"]   { --dg-ftype: #be185d; }
+.dg-name--file[data-gallery-ftype="audio"]   { --dg-ftype: #a16207; }
+.dg-name--file[data-gallery-ftype="other"]   { --dg-ftype: #64748b; }
 
 /* ===== 2026-12-03：文件卡统一成「预览 + 类型 + 快捷按钮」 =====
    老板实测：文件视图一半是带预览的新卡、一半是只有「类型 + 两个按钮」的老卡，
    全局资产更是全老卡。这里让文件卡复用同一套预览卡，并保留老卡的三个按钮。
    格式色变量改成「谁带 data-gallery-ftype 谁就定义」——徽标与名称是兄弟节点，
    不能只挂在名称上，否则徽标拿不到颜色。 */
-[data-gallery-ftype="doc"]     { --dg-ftype: #4c8dff; }
-[data-gallery-ftype="text"]    { --dg-ftype: #e08a2e; }
-[data-gallery-ftype="sheet"]   { --dg-ftype: #12a594; }
-[data-gallery-ftype="pdf"]     { --dg-ftype: #e0544e; }
-[data-gallery-ftype="drawing"] { --dg-ftype: #e08a2e; }
-[data-gallery-ftype="image"]   { --dg-ftype: #3fa45b; }
-[data-gallery-ftype="video"]   { --dg-ftype: #8b5cf6; }
-[data-gallery-ftype="audio"]   { --dg-ftype: #c25bd0; }
-[data-gallery-ftype="other"]   { --dg-ftype: #7b8494; }
+[data-gallery-ftype="doc"]     { --dg-ftype: #2563eb; }
+[data-gallery-ftype="text"]    { --dg-ftype: #0891b2; }
+[data-gallery-ftype="sheet"]   { --dg-ftype: #059669; }
+[data-gallery-ftype="ppt"]     { --dg-ftype: #ea580c; }
+[data-gallery-ftype="pdf"]     { --dg-ftype: #dc2626; }
+[data-gallery-ftype="drawing"] { --dg-ftype: #7c3aed; }
+[data-gallery-ftype="image"]   { --dg-ftype: #16a34a; }
+[data-gallery-ftype="video"]   { --dg-ftype: #be185d; }
+[data-gallery-ftype="audio"]   { --dg-ftype: #a16207; }
+[data-gallery-ftype="other"]   { --dg-ftype: #64748b; }
 
 /* 文件预览不必是正方形：4:3 够放一段正文，卡片整体也不会太高 */
 .dg-thumb--file { aspect-ratio: 4 / 3; }
 .dg-card[data-gallery-filecard="1"] { cursor: pointer; }
 /* 2026-12-04 老板反馈：文件名只有小段淡底，色块面积太小不易识别。
-   改成整行（类型徽标 + 文件名）铺同一格式色的底色，一眼就能按颜色认出格式。 */
+   v1.8.0 再加强：整行铺格式色淡底 + **左侧 3px 实色竖条**。
+   竖条是关键 —— 卡片缩略到 200px 宽时，底色差异已经很难分辨，
+   但左侧一条纯色边在余光里就能扫出来，一列卡片下去颜色一目了然。 */
 .dg-nameRow {
   display: flex; align-items: center; gap: 5px; min-width: 0;
-  padding: 2px 6px;
+  box-sizing: border-box;
+  padding: 2px 6px 2px 6px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--dg-ftype, #7b8494) 20%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #7b8494) 30%, transparent);
+  border-left: 3px solid var(--dg-ftype, #64748b);
+  background: color-mix(in srgb, var(--dg-ftype, #64748b) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #64748b) 26%, transparent);
 }
 .dg-nameRow .dg-name--file { flex: 0 1 auto; min-width: 0; }
 .dg-ftBadge {
@@ -3180,9 +3206,11 @@ async function encodeMaskPngBytes(imageData, width, height) {
   letter-spacing: .04em;
   line-height: 1.5;
   font-family: ui-monospace, Consolas, 'Microsoft YaHei', monospace;
-  color: color-mix(in srgb, var(--dg-ftype, #7b8494) 58%, var(--dsw-alias-label-secondary, currentColor));
-  background: color-mix(in srgb, var(--dg-ftype, #7b8494) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #7b8494) 24%, transparent);
+  /* v1.8.0：徽标改成「实色底 + 白字」。原来是 10% 淡底 + 58% 淡字，
+     和名称行底色几乎同色，等于两个灰块叠在一起。 */
+  color: #fff;
+  background: var(--dg-ftype, #64748b);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #64748b) 55%, transparent);
 }
 /* 三个快捷按钮：紧凑排版，窄卡自动换行，绝不溢出 */
 .dg-fileActions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
@@ -3662,7 +3690,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
   max-width: 100%; display: block; background: #fff;
   box-shadow: 0 2px 12px rgba(0, 0, 0, .38);
 }
-.dg-drawingHint { padding: 18px; font-size: 13px; line-height: 1.7; opacity: .82; }
+.dg-drawingHint { padding: 18px; font-size: 13px; line-height: 1.7; opacity: .82; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 /* 缩放控件与操作提示 */
 .dg-drawingZoomBox { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
 .dg-drawingZoomVal { min-width: 52px; justify-content: center; font-variant-numeric: tabular-nums; }
@@ -6059,7 +6087,7 @@ function serializeFeedback(feedback) {
           ? entry('original', t('ctxOpenOriginal'), '🔍', () => actions.onOpenOriginal())
           : null,
         actions.onOpenExternal !== undefined
-          ? entry('openExternal', t('ctxOpenInCad'), '🖥', () => actions.onOpenExternal())
+          ? entry('openExternal', actions.openExternalLabel ?? t('ctxOpenInCad'), '🖥', () => actions.onOpenExternal())
           : null,
         actions.onHide !== undefined
           ? entry('hide', actions.hideLabel ?? t('ctxHide'), '🚫', () => actions.onHide())
@@ -7310,6 +7338,9 @@ ${absPath}
       // 2026-12-03：图纸 / PDF 不是图片，不能让 <img> 去 fetchRaw —— 那段必然失败，
       // 卡片会空白重试三次（老板截图里 dwg 卡片就是空的）。改成类型占位，点击走文档预览。
       const rawExt = String(item?.extension ?? '').toLowerCase()
+      // v1.8.0：预览 / 定位一律优先用绝对路径。虚拟根（@@delivery@@）与全局视图里
+      // 同名的两份文件，只靠 relPath 拼出来的路径会指错地方（PPT「打开位置」跳文档的根因之一）。
+      const previewPath = typeof absPath === 'string' && absPath !== '' ? absPath : item.relPath
       const cardExt = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
       // v1.7.9：office / excel 也算文档卡 —— 原来只认 dxf/dwg/pdf，
       // xlsx / docx 被当图片卡走 <img> 取图（必然失败，卡片空白），
@@ -7369,9 +7400,17 @@ ${absPath}
                 setState({ status: 'textready', snippet })
                 return
               }
-              const r = await callHost('preview', { path: item.relPath })
+              const r = await callHost('preview', { path: previewPath })
               if (cancelledDoc) return
               if (r?.ok !== true) { setState({ status: 'doc' }); return }
+              // v1.8.0：Office（docx / xlsx / pptx）由宿主抽出一段纯文本返回，
+              // 卡片直接按文本卡渲染 —— 老板要的「像 md / txt 一样先看到内容」。
+              if (r.kind === 'text') {
+                const text = String(r.text ?? '')
+                if (text.trim() === '') { setState({ status: 'doc' }); return }
+                setState({ status: 'textready', snippet: text.slice(0, 420) })
+                return
+              }
               let url = null
               if (r.kind === 'pdf' && Array.isArray(r.pages) && r.pages.length > 0) {
                 const bin = atob(String(r.pages[0]?.data ?? ''))
@@ -7473,7 +7512,7 @@ ${absPath}
           observer.disconnect()
           cleanup()
         }
-      }, [node, item.relPath, gate, isDocCard, isTextCard, isImageCard])
+      }, [node, item.relPath, previewPath, gate, isDocCard, isTextCard, isImageCard])
 
       // v1.6.8：交付项的宽高可能缺失（null/undefined）；旧判断 `!== null`
       // 会让 undefined 漏过去，format 后显示成 `(w) × (h)`。必须是有效正数才显示。
@@ -7496,7 +7535,15 @@ ${absPath}
       // <button> 里嵌 <button> 是非法结构（浏览器会拆 DOM），所以文件卡换成 div + role=button；
       // 图片卡维持原 <button>，一个字节不动。
       const ftype = ftypeOfExt(cardExt)
-      const typeBadgeText = (cardExt === '' ? 'file' : cardExt.slice(1)).slice(0, 4).toUpperCase()
+      // v1.8.0：徽标压到 3 字符 —— 4 字符（DOCX / PPTX）在 200px 卡片里要吃掉
+      // 近 40px，文件名被挤得只剩 6 个字。DOCX→DOC 这种无损缩短能多留两个字。
+      const BADGE_ALIAS = {
+        docx: 'DOC', doc: 'DOC', pptx: 'PPT', ppt: 'PPT', ppsx: 'PPT', pps: 'PPT',
+        xlsx: 'XLS', xls: 'XLS', jpeg: 'JPG', markdown: 'MD', tiff: 'TIF',
+      }
+      const typeBadgeText = (cardExt === ''
+        ? 'FILE'
+        : (BADGE_ALIAS[cardExt.slice(1)] ?? cardExt.slice(1).slice(0, 3))).toUpperCase()
       const copyAction = async (event) => {
         event.stopPropagation()
         event.preventDefault()
@@ -7646,7 +7693,7 @@ ${absPath}
                   onClick: (event) => {
                     event.stopPropagation()
                     event.preventDefault()
-                    if (typeof onOpenFolder === 'function') onOpenFolder(item)
+                    if (typeof onOpenFolder === 'function') onOpenFolder(item, absPath)
                   },
                 }, '📂'),
               ]),
@@ -11914,6 +11961,18 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const title = String(item?.name ?? '')
         // PDF 走 pdf 模式：host 侧已把 PDF 渲成每页 PNG，前端拿到的就是 pdf 形态（pages[]）。
         const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : 'svg')
+        /**
+         * v1.8.0：把绝对路径一起存进浮层状态。
+         * 图纸渲不出来时（缺 ezdxf / DWG 缺 accoreconsole），错误态里要给一个
+         * 「用本机程序打开」的出口 —— 那个按钮在另一段渲染代码里，只能从 state 取路径。
+         */
+        const base = {
+          title,
+          mode,
+          relPath: String(item?.relPath ?? ''),
+          absPath: typeof abs === 'string' && abs !== '' ? abs : String(item?.absPath ?? ''),
+          extension: ext,
+        }
         const releaseUrls = () => {
           for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
           drawingUrlRef.current = []
@@ -11921,7 +11980,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const showUrls = (urls, total) => {
           releaseUrls()
           drawingUrlRef.current = urls
-          setDrawingPreview({ title, mode, status: 'ready', urls, total: Math.max(total, urls.length), message: '' })
+          setDrawingPreview({ ...base, status: 'ready', urls, total: Math.max(total, urls.length), message: '' })
         }
         const pngUrlOf = (b64) => {
           const bin = atob(String(b64 ?? ''))
@@ -11929,7 +11988,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
           return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
         }
-        setDrawingPreview({ title, mode, status: 'loading', urls: [], total: 0, message: '', relPath: String(item?.relPath ?? '') })
+        setDrawingPreview({ ...base, status: 'loading', urls: [], total: 0, message: '' })
         // 换一张图纸就回到 100%：沿用上一张的缩放/平移，会让人以为新图没画全。
         resetDrawingView()
         // v1.7.9：换文档时清掉上一份的批注（批注按当前文档记，不跨文档混用）。
@@ -11943,18 +12002,18 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             if (mode === 'text') {
               const blob = await fetchRaw(item.relPath, new AbortController().signal)
               const text = await blob.text()
-              setDrawingPreview({ title, mode, status: 'ready', text: String(text), urls: [], total: 1, message: '' })
+              setDrawingPreview({ ...base, status: 'ready', text: String(text), urls: [], total: 1, message: '' })
               return
             }
-            const r = await callHost('preview', { path: item.relPath })
+            const r = await callHost('preview', { path: typeof abs === 'string' && abs !== '' ? abs : item.relPath })
             if (r?.ok !== true) {
-              setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
+              setDrawingPreview({ ...base, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
               return
             }
             if (r.kind === 'pdf' && Array.isArray(r.pages)) {
               const urls = r.pages.map((p) => pngUrlOf(p?.data))
               if (urls.length === 0) {
-                setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
+                setDrawingPreview({ ...base, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
                 return
               }
               showUrls(urls, Number(r.total) || urls.length)
@@ -11962,7 +12021,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             }
             showUrls([URL.createObjectURL(new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' }))], 1)
           } catch (error) {
-            setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t(mode === 'text' ? 'textPreviewFailed' : 'drawingPreviewFailed') })
+            setDrawingPreview({ ...base, status: 'error', urls: [], total: 0, message: t(mode === 'text' ? 'textPreviewFailed' : 'drawingPreviewFailed') })
           }
         })()
         return true
@@ -12079,36 +12138,45 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }
       }, [load, kind, scope, page, t, showPasteNotice, pushUndo])
 
-      /** 在资源管理器里定位。 */
-      const doReveal = React.useCallback(async (item) => {
+      /** 在资源管理器里定位。v1.8.0：优先用绝对路径，见 fileCardExtras 的说明。 */
+      const doReveal = React.useCallback(async (item, absHint) => {
         try {
-          const payload = await callHost('reveal', { path: item.relPath })
+          const abs = typeof absHint === 'string' && absHint !== '' ? absHint : String(item?.absPath ?? '')
+          const payload = await callHost('reveal', { path: abs !== '' ? abs : String(item?.relPath ?? '') })
           if (payload?.ok === false) throw new Error(payload?.error?.message ?? t('errorTitle'))
         } catch (error) {
           console.error('dsh-gallery: reveal 失败', error)
+          showPasteNotice('fail', format(t('revealFailed'), { message: String(error?.message ?? error) }))
         }
-      }, [t])
+      }, [t, showPasteNotice])
 
       /**
-       * v1.7.6：图纸用本机 AutoCAD 打开。
-       * 复用 host 现成的 reveal mode=play —— 直接 spawn 文件走系统关联，
-       * 不碰宿主 API、不改 ezdxf 管线。dwg/dxf 已关联到 AutoCAD 2023。
+       * 用本机程序打开（v1.7.6 起叫「用 AutoCAD 打开」，v1.8.0 扩到所有文件）。
+       * 复用 host 现成的 reveal mode=play —— explorer 按系统关联把文件交给
+       * AutoCAD / PowerPoint / WPS / PS / 播放器，插件不碰进程参数。
        */
       const isDrawingItem = React.useCallback((it) => {
         const ext = String(it?.extension ?? '').toLowerCase().replace(/^\./, '')
         return ext === 'dxf' || ext === 'dwg'
       }, [])
-      const doOpenExternal = React.useCallback(async (item) => {
+      const doOpenExternal = React.useCallback(async (item, absHint) => {
         if (!item) return
+        const drawing = isDrawingItem(item)
         try {
-          const payload = await callHost('reveal', { path: item.relPath, mode: 'play' })
+          const abs = typeof absHint === 'string' && absHint !== '' ? absHint : String(item?.absPath ?? '')
+          const payload = await callHost('reveal', {
+            path: abs !== '' ? abs : String(item?.relPath ?? ''),
+            mode: 'play',
+          })
           if (payload?.ok === false) throw new Error(payload?.error?.message ?? t('errorTitle'))
-          showPasteNotice('ok', t('cadOpenOk'))
+          showPasteNotice('ok', t(drawing ? 'cadOpenOk' : 'openWithAppOk'))
         } catch (error) {
-          console.error('dsh-gallery: 打开图纸失败', error)
-          showPasteNotice('fail', format(t('cadOpenFailed'), { message: String(error?.message ?? error) }))
+          console.error('dsh-gallery: 用本机程序打开失败', error)
+          showPasteNotice('fail', format(t(drawing ? 'cadOpenFailed' : 'openWithAppFailed'), {
+            message: String(error?.message ?? error),
+          }))
         }
-      }, [t, showPasteNotice])
+      }, [t, showPasteNotice, isDrawingItem])
 
       /**
        * v1.7.9：文档浮层的矩形框选批注。
@@ -13792,8 +13860,22 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const fileCardExtras = (item) => ({
         onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },
         onCopyFile: (relPath) => doCopyAssets([relPath]),
-        onOpenFolder: () => {
-          void callHost('reveal', { path: item.relPath })
+        /**
+         * v1.8.0：优先传绝对路径。
+         * 老板实测的 bug：PPT「打开所在位置」跳到了「此电脑 → 文档」。
+         * 两处一起修 —— 前端不再拿 relPath 去拼（虚拟根 / 同名文件会拼错），
+         * 后端 explorer 参数也不再让 Node 自动加引号（见 host/http.js 的注释）。
+         */
+        onOpenFolder: (target, absHint) => {
+          const abs = typeof absHint === 'string' && absHint !== ''
+            ? absHint
+            : (typeof target?.absPath === 'string' ? target.absPath : '')
+          void callHost('reveal', { path: abs !== '' ? abs : item.relPath })
+            .then((resp) => {
+              if (resp?.ok === false) {
+                showPasteNotice('fail', format(t('revealFailed'), { message: String(resp?.error?.message ?? '') }))
+              }
+            })
             .catch((e) => console.error('dsh-gallery: reveal 失败', e))
         },
         // 点卡片 / 回车：图纸（dwg/dxf）走本机 AutoCAD 外开，其余走 DSH 右侧栏预览，
@@ -13818,10 +13900,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           //   其余（含 txt / csv / 无扩展名文本）一律走宿主原生。
           const fileName = abs.split(/[\\/]/).pop() ?? ''
           const ext = (fileName.match(/\.([^.]+)$/)?.[1] ?? '').toLowerCase()
-          // 图纸：宿主没有矢量渲染器，保留插件 SVG 浮层（滚轮放大）。
+          // 图纸：宿主没有矢量渲染器，走插件自己的高清 SVG 浮层。
           const DRAWING_EXTS = new Set(['dxf', 'dwg'])
-          // v1.7.6：图纸不再进乱糟糟的 SVG 浮层，直接交本机 AutoCAD 打开。
+          // v1.8.0（老板第三轮）：左键统一进「放大预览」。
+          // 图纸不再直接甩给 AutoCAD —— 先进插件浮层的高清图（滚轮放大 / 拖动 / 框选批注），
+          // 浮层渲不出来（缺 ezdxf、DWG 缺 accoreconsole）才退回本机 CAD 外开，
+          // 保证「点了总能看到点什么」，而不是只有一个外部程序窗口。
           if (DRAWING_EXTS.has(ext)) {
+            if (openDrawingPreview(abs, target)) return
             void doOpenExternal(target)
             return
           }
@@ -13894,7 +13980,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             }
           }
           if (openDrawingPreview(abs, target)) return
+          // 最后兜底（zip / psd / exe 这类既没图形也没文字的格式）：
+          // 路径写进输入框，并明确提示一句 —— 不然点了「没反应」最费解。
           void copyText(abs)
+          showPasteNotice('ok', t('noPreviewCopied'))
         },
       })
 
@@ -14982,10 +15071,32 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                             alt: drawingPreview.title,
                             draggable: false,
                           }))
-                  : h('div', { className: 'dg-drawingHint', key: 'hint' },
-                      drawingPreview.status === 'loading'
-                        ? t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading')
-                        : drawingPreview.message),
+                  : h('div', { className: 'dg-drawingHint', key: 'hint' }, [
+                      h('span', { key: 'msg' },
+                        drawingPreview.status === 'loading'
+                          ? t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading')
+                          : drawingPreview.message),
+                      // v1.8.0：图纸渲不出来（缺 ezdxf / 缺 accoreconsole）时给一条出路。
+                      // 老板要的是「点了总能看到点什么」—— 不能只留一句「无法预览」。
+                      drawingPreview.status === 'error' && drawingPreview.mode === 'svg'
+                        ? h('button', {
+                            type: 'button',
+                            className: 'dg-btn',
+                            key: 'openext',
+                            'data-gallery-open-external': drawingPreview.relPath,
+                            onClick: () => {
+                              void doOpenExternal(
+                                {
+                                  relPath: drawingPreview.relPath,
+                                  absPath: drawingPreview.absPath,
+                                  extension: drawingPreview.extension,
+                                },
+                                drawingPreview.absPath,
+                              )
+                            },
+                          }, t('ctxOpenInCad'))
+                        : null,
+                    ]),
                 drawingPreview.status === 'ready'
                   ? h('div', { className: 'dg-drawingTip', key: 'tip' }, [
                       docAnnotNotice !== ''
@@ -15287,11 +15398,12 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               hideLabel: selected.size > 1 && selected.has(String(ctxMenu.item?.relPath ?? ''))
                 ? format(t('ctxHideSelected'), { n: selected.size })
                 : undefined,
-              onReveal: () => { void doReveal(ctxMenu.item) },
-              // v1.7.6：图纸类加「用 AutoCAD 打开」；其余文件不显示这个入口。
-              ...(isDrawingItem(ctxMenu.item)
-                ? { onOpenExternal: () => { void doOpenExternal(ctxMenu.item) } }
-                : {}),
+              onReveal: () => { void doReveal(ctxMenu.item, ctxMenu.absPath) },
+              // v1.8.0（老板第三轮）：所有文件都给「用本机程序打开」——
+              // 左键是插件内 / 宿主右侧栏的「看」，右键才是「交给本机对应软件去改」。
+              // 图纸沿用 AutoCAD 文案，其余按系统关联（PPT → PowerPoint/WPS、PSD → PS…）。
+              onOpenExternal: () => { void doOpenExternal(ctxMenu.item, ctxMenu.absPath) },
+              openExternalLabel: isDrawingItem(ctxMenu.item) ? t('ctxOpenInCad') : t('ctxOpenWithApp'),
               // v0.17.0：【写进输入框】而不是复制到剪贴板 —— 少一步粘贴。
               // 写不进 composer 时自动退回剪贴板（见 writeAssetToComposer）。
               onCopy: () => { writeAssetToComposer(ctxMenu.item, ctxMenu.absPath) },

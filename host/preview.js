@@ -18,6 +18,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { extractOfficeText } from './office-text.js'
 
 /**
  * 能出图形预览的扩展名。SKP 是 SketchUp 私有格式，没有可用的离线解析器，暂不列入。
@@ -30,6 +31,15 @@ import { fileURLToPath } from 'node:url'
  * Office → PDF → PNG 的静态快照链路已整体撤掉。
  */
 export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.pdf'])
+
+/**
+ * v1.8.0：Office 走「文字预览」，与图纸 / PDF 共用同一个 op 和同一套磁盘缓存。
+ *
+ * 老板要的是「PPT / Excel / Word 像 md / txt 一样先看到内容」——
+ * 卡片缩略图里显示前几行文字就够了，点开仍交给宿主右侧栏（源文件实时刷新）。
+ * 解析在 host/office-text.js，纯 Node 解 zip，不依赖 Python。
+ */
+export { OFFICE_TEXT_EXTS } from './office-text.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const RENDER_SCRIPT = path.join(HERE, 'preview_render.py')
@@ -411,4 +421,43 @@ export async function renderPreview(absPath, config) {
   } finally {
     inflight.delete(key)
   }
+}
+
+/**
+ * Office 文档的文字预览（v1.8.0）。
+ *
+ * 与图纸 / PDF 的差别：不产出图，只产出一段纯文本，所以缓存也按文本落
+ * （`<指纹>.office.txt`，与 SVG 同一个目录，pruneCache 一并清理）。
+ * 实测 pptx 2686 字 / 14ms、docx 6000 字 / 1ms —— 直接读，不必再压。
+ *
+ * @returns {{ ok: boolean, kind?: string, text?: string, cached?: boolean, reason?: string }}
+ */
+export async function renderOfficePreview(absPath) {
+  if (typeof absPath !== 'string' || absPath === '') return { ok: false, reason: 'bad-path' }
+  let stat
+  try {
+    stat = await fsp.stat(absPath)
+  } catch {
+    return { ok: false, reason: 'missing' }
+  }
+  if (!stat.isFile() || stat.size <= 0) return { ok: false, reason: 'not-a-file' }
+
+  const key = fingerprint(absPath, stat)
+  const cacheFile = path.join(CACHE_DIR, key + '.office.txt')
+  try {
+    const text = await fsp.readFile(cacheFile, 'utf8')
+    // 抽不出文字的文档不会写缓存（见下），所以命中即代表上次有结果，直接用。
+    return { ok: true, kind: 'text', text, cached: true }
+  } catch {
+    // 没缓存，往下抽
+  }
+
+  const extracted = await extractOfficeText(absPath)
+  if (extracted.ok !== true) return { ok: false, reason: String(extracted.reason ?? 'extract-failed') }
+
+  const text = String(extracted.text ?? '')
+  await fsp.mkdir(CACHE_DIR, { recursive: true }).catch(() => {})
+  await fsp.writeFile(cacheFile, text, 'utf8').catch(() => {})
+  void pruneCache()
+  return { ok: true, kind: 'text', text, cached: false }
 }

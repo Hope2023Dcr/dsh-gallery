@@ -39,21 +39,27 @@ test('P3 文件不存在时返回 missing，不抛异常', async () => {
 test('P4 宿主 preview 只能读 root 内 / 交付白名单里的路径', () => {
   const start = HTTP.indexOf("if (op === 'preview') {")
   assert.ok(start > 0, 'preview op 必须存在')
-  const block = HTTP.slice(start, start + 1400)
-  assert.ok(block.includes('resolveDeliveryAbsolute'), '产出根外必须走交付绝对路径白名单')
-  assert.ok(block.includes('resolveReadable'), 'root 内必须走常规可读校验')
+  const block = HTTP.slice(start, start + 2600)
+  assert.ok(block.includes('resolveAssetPath'), '三种路径形态统一走 resolveAssetPath')
   assert.ok(block.includes('not-readable'), '解析不到必须拒绝')
   assert.ok(block.includes('renderPreview'), '必须调用预览生成器')
+  // 限权口径不变：helper 内部仍只认「配置根内」或「交付绝对路径白名单」
+  const helperStart = HTTP.indexOf('async function resolveAssetPath')
+  assert.ok(helperStart > 0, '统一解析函数必须存在')
+  const helper = HTTP.slice(helperStart, helperStart + 1800)
+  assert.ok(helper.includes('resolveDeliveryAbsolute'), '产出根外必须走交付绝对路径白名单')
+  assert.ok(helper.includes('resolveReadable'), 'root 内必须走常规可读校验')
+  assert.ok(helper.includes('isInside'), '裸绝对路径必须校验是否在配置根内')
 })
 
 test('P5 前端文件卡：先试图纸预览，不是直接开侧栏', () => {
   // v1.7.9 起 onPreviewDoc 统一成 (target, absHint) 签名，内部按扩展名分流：
-  //   PDF → 插件浮层（拖动放大 + 框选批注）；dxf/dwg → 本机 AutoCAD 外开；
+  //   PDF → 插件浮层（拖动放大 + 框选批注）；dxf/dwg → 高清 SVG 浮层（v1.8.0 起不再直接外开）；
   //   Word/Excel → 宿主原生（v1.7.11 回退，直指源文件、实时刷新）。
   // 这里只锁「图纸与 PDF 仍走 openDrawingPreview」这条契约。
   const hits = CLIENT.match(/openDrawingPreview\(abs, target\)/g) || []
   assert.ok(hits.length >= 2, 'PDF 浮层与原生回退兜底都要接上 openDrawingPreview')
-  assert.ok(CLIENT.includes("callHost('preview', { path: item.relPath })"), '预览请求要带 relPath，交给宿主解析')
+  assert.ok(CLIENT.includes("callHost('preview', { path: previewPath })"), '卡片预览请求带绝对路径优先的 previewPath')
   assert.ok(CLIENT.includes("new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' })"), '用 Blob 装 SVG，避免超长 data URL')
   assert.ok(CLIENT.includes('URL.revokeObjectURL'), '关闭浮层必须释放 Blob URL')
 })

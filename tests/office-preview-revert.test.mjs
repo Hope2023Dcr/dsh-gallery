@@ -42,11 +42,15 @@ test('R2 openDrawingPreview 不再接受 Office 扩展名', () => {
     '浮层只接 pdf / dxf / dwg / 文本')
 })
 
-test('R3 host 侧 PREVIEW_EXTS 不含 Office，renderOffice 已移除', () => {
+test('R3 host 侧 PREVIEW_EXTS 不含 Office，静态快照转换器已移除', () => {
   assert.ok(/PREVIEW_EXTS = new Set\(\['\.dxf', '\.dwg', '\.pdf'\]\)/.test(PREVIEW_JS),
     'host 只出 pdf / 图纸预览')
-  assert.ok(!/renderOffice/.test(PREVIEW_JS),
+  // v1.8.0：Office 只抽「一段文字」给卡片做缩略（host/office-text.js），
+  // 旧的 renderOffice（LibreOffice Kit → PDF → PNG 静态快照）仍然必须不存在。
+  assert.ok(!/renderOffice\(/.test(PREVIEW_JS),
     'renderOffice 死代码必须删干净')
+  assert.ok(PREVIEW_JS.includes('renderOfficePreview'),
+    '文字预览入口必须在（老板要 Office 卡片也先看到内容）')
   assert.ok(!/office\.js/.test(PREVIEW_JS),
     '不能再 import office.js')
   assert.ok(!fs.existsSync(path.join(ROOT, 'host', 'office.js')),

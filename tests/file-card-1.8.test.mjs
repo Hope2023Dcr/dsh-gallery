@@ -1,0 +1,196 @@
+/**
+ * v1.8.0 文件卡契约（2026-12-04，老板第三轮四条反馈）。
+ *
+ * ① PPT / Excel / Word 也要像 md / txt 一样，卡片上先看到一段文字；
+ * ② 「打开文件所在位置」不能跳到「此电脑 → 文档」（含空格路径 + explorer 引号）；
+ * ③ 左键统一进放大预览（CAD 走插件高清浮层），右键加「用本机程序打开」；
+ * ④ 不同类型的名称配色要一眼分得开。
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { extractOfficeText } from '../host/office-text.js'
+import { renderOfficePreview } from '../host/preview.js'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
+const HTTP = fs.readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+
+/** 最小 ZIP 写入器（stored，不压缩）：只为造 docx/xlsx/pptx 夹具。 */
+function makeZip(entries) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const [name, content] of Object.entries(entries)) {
+    const nameBuf = Buffer.from(name, 'utf8')
+    const data = Buffer.from(content, 'utf8')
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6) // UTF-8 文件名
+    local.writeUInt16LE(0, 8) // stored
+    local.writeUInt32LE(0, 14) // crc（解析器不校验）
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    local.writeUInt16LE(0, 28)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0x0800, 8)
+    central.writeUInt16LE(0, 10)
+    central.writeUInt32LE(0, 16)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(data.length, 24)
+    central.writeUInt16LE(nameBuf.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centrals.push(Buffer.concat([central, nameBuf]))
+    const chunk = Buffer.concat([local, nameBuf, data])
+    locals.push(chunk)
+    offset += chunk.length
+  }
+  const body = Buffer.concat(locals)
+  const cd = Buffer.concat(centrals)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(cd.length === 0 ? 0 : centrals.length, 8)
+  eocd.writeUInt16LE(centrals.length, 10)
+  eocd.writeUInt32LE(cd.length, 12)
+  eocd.writeUInt32LE(body.length, 16)
+  return Buffer.concat([body, cd, eocd])
+}
+
+function writeFixture(ext, entries) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-office-'))
+  const file = path.join(dir, 'sample' + ext)
+  fs.writeFileSync(file, makeZip(entries))
+  return file
+}
+
+const NS_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+test('F1 docx 抽取正文段落（含实体与换行）', async () => {
+  const file = writeFixture('.docx', {
+    'word/document.xml': `<w:document ${NS_W}><w:body>
+      <w:p><w:r><w:t>餐饮区布局说明</w:t></w:r></w:p>
+      <w:p><w:r><w:t>面积 120 m² &amp; 通道 900</w:t></w:r></w:p>
+    </w:body></w:document>`,
+  })
+  const r = await extractOfficeText(file)
+  assert.equal(r.ok, true)
+  assert.ok(r.text.includes('餐饮区布局说明'))
+  assert.ok(r.text.includes('面积 120 m² & 通道 900'), 'XML 实体要解码')
+  assert.ok(r.text.includes('\n'), '段落之间必须换行')
+})
+
+test('F2 xlsx 抽共享字符串 + 行列数值（制表符对齐）', async () => {
+  const file = writeFixture('.xlsx', {
+    'xl/sharedStrings.xml': '<sst><si><t>项目</t></si><si><t>面积</t></si><si><t>餐饮区</t></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData>'
+      + '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+      + '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>120</v></c></row>'
+      + '</sheetData></worksheet>',
+  })
+  const r = await extractOfficeText(file)
+  assert.equal(r.ok, true)
+  assert.equal(r.text, '项目\t面积\n餐饮区\t120')
+})
+
+test('F3 pptx 按页序抽文字，页间空行', async () => {
+  const file = writeFixture('.pptx', {
+    'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>第二页</a:t></a:p></p:sld>',
+    'ppt/slides/slide1.xml': '<p:sld><a:p><a:t>第一页标题</a:t></a:p></p:sld>',
+  })
+  const r = await extractOfficeText(file)
+  assert.equal(r.ok, true)
+  assert.ok(r.text.startsWith('第一页标题'), '必须按 slide 数字排序，不能按字典序')
+  assert.ok(r.text.includes('\n\n第二页'), '页与页之间留空行')
+})
+
+test('F4 老二进制 Office 明确拒绝，不假装能解析', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-office-'))
+  const file = path.join(dir, 'legacy.doc')
+  fs.writeFileSync(file, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0]))
+  const r = await extractOfficeText(file)
+  assert.equal(r.ok, false)
+  assert.equal(r.reason, 'legacy-binary')
+})
+
+test('F5 非 zip 的同扩展名文件返回 not-a-zip，不抛异常', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-office-'))
+  const file = path.join(dir, 'broken.docx')
+  fs.writeFileSync(file, 'this is not a zip at all')
+  const r = await extractOfficeText(file)
+  assert.equal(r.ok, false)
+  assert.equal(r.reason, 'not-a-zip')
+})
+
+test('F6 renderOfficePreview 第二次命中磁盘缓存', async () => {
+  const file = writeFixture('.docx', {
+    'word/document.xml': `<w:document ${NS_W}><w:body><w:p><w:r><w:t>缓存命中校验</w:t></w:r></w:p></w:body></w:document>`,
+  })
+  const first = await renderOfficePreview(file)
+  assert.equal(first.ok, true)
+  assert.equal(first.kind, 'text')
+  const second = await renderOfficePreview(file)
+  assert.equal(second.cached, true, '同一文件第二次必须命中 .office.txt 缓存')
+  assert.equal(second.text, first.text)
+})
+
+test('F7 前端：Office 走 preview 的 kind=text，渲染成文本缩略', () => {
+  assert.ok(CLIENT.includes("if (r.kind === 'text')"), '卡片必须识别 kind=text')
+  assert.ok(CLIENT.includes("setState({ status: 'textready', snippet: text.slice(0, 420) })"),
+    'Office 文本要落到 textready，与 md / txt 同一套缩略渲染')
+  assert.ok(HTTP.includes("if (OFFICE_TEXT_EXTS.has(previewExt))"), 'host 侧 Office 分支必须先于图纸渲染')
+})
+
+test('F8 前端：图纸左键先进高清浮层，渲不出才外开 CAD', () => {
+  const start = CLIENT.indexOf('if (DRAWING_EXTS.has(ext)) {')
+  assert.ok(start > 0)
+  const block = CLIENT.slice(start, start + 300)
+  assert.ok(block.includes('if (openDrawingPreview(abs, target)) return'),
+    '必须优先插件浮层（高清预览图）')
+  assert.ok(block.includes('doOpenExternal(target)'), '浮层失败才退回本机 CAD')
+  assert.ok(block.indexOf('openDrawingPreview') < block.indexOf('doOpenExternal'),
+    '顺序不能反：先预览，后外开')
+})
+
+test('F9 右键「用本机程序打开」覆盖所有文件，图纸沿用 AutoCAD 文案', () => {
+  assert.ok(CLIENT.includes("onOpenExternal: () => { void doOpenExternal(ctxMenu.item, ctxMenu.absPath) }"))
+  assert.ok(CLIENT.includes("openExternalLabel: isDrawingItem(ctxMenu.item) ? t('ctxOpenInCad') : t('ctxOpenWithApp')"))
+  assert.ok(CLIENT.includes("actions.openExternalLabel ?? t('ctxOpenInCad')"))
+  assert.ok(CLIENT.includes("ctxOpenWithApp: '用本机程序打开'"))
+  assert.ok(!CLIENT.includes("...(isDrawingItem(ctxMenu.item)\n                ? { onOpenExternal"),
+    '旧限制（只有图纸才给外开）必须撤掉')
+})
+
+test('F10 explorer /select 自己控制引号位置（含空格路径不再跳「文档」）', () => {
+  assert.ok(HTTP.includes('windowsVerbatimArguments: true'),
+    '必须关掉 Node 的自动 quoting，否则带空格的路径整体被引号包住')
+  assert.ok(HTTP.includes('explorer.exe /select,${quoted}'), '引号只能包路径')
+  assert.ok(HTTP.includes('const quoted = `"${absolute}"`'))
+  assert.ok(!HTTP.includes("spawn('explorer.exe', [`/select,${absolute}`]"),
+    '旧的「裸参数 + Node 自动 quoting」写法必须消失')
+})
+
+test('F11 定位与预览都走统一路径解析（绝对路径也在限权内）', () => {
+  assert.ok(HTTP.includes('async function resolveAssetPath'))
+  const helperStart = HTTP.indexOf('async function resolveAssetPath')
+  const helper = HTTP.slice(helperStart, helperStart + 1800)
+  assert.ok(helper.includes('/^[a-zA-Z]:[\\\\/]/'), '要认盘符绝对路径')
+  assert.ok(helper.includes('isInside(root, absolute)'), '根外绝对路径必须拒')
+  assert.ok(helper.includes('resolveDeliveryAbsolute(absolute, byteCap)'), '交付白名单仍然有效')
+})
+
+test('F12 类型配色：PPT 单独一色，徽标实色底', () => {
+  assert.ok(CLIENT.includes("['.ppt', 'ppt'], ['.pptx', 'ppt']"), 'PPT 不能继续归在 Word 蓝色里')
+  assert.ok(CLIENT.includes('[data-gallery-ftype="ppt"]'), 'ppt 必须有独立配色')
+  assert.ok(CLIENT.includes('border-left: 3px solid var(--dg-ftype'), '名称行要有左侧实色竖条')
+  const badge = CLIENT.slice(CLIENT.indexOf('.dg-ftBadge {'), CLIENT.indexOf('.dg-ftBadge {') + 700)
+  assert.ok(badge.includes('color: #fff'), '徽标文字用白色')
+  assert.ok(badge.includes('background: var(--dg-ftype'), '徽标底色用纯格式色（不是淡混色）')
+})

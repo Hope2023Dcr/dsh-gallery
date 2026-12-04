@@ -22,7 +22,7 @@ import {
   validateRootCandidate, readSettingsPayload,
 } from './settings.js'
 import { scanGallery, resolveSessionScope, parentDirOf } from './scan.js'
-import { renderPreview } from './preview.js'
+import { renderPreview, renderOfficePreview, OFFICE_TEXT_EXTS } from './preview.js'
 import { locateSessionDir, readSessionLogText } from './session.js'
 import { extractSessionTitleFast } from './session-index.js'
 import { DEFAULT_SESSIONS_DIR, DSH_HOME } from './constants.js'
@@ -310,6 +310,41 @@ const DELIVERY_REL_PREFIX = '@@delivery@@'
 function deliveryRelToAbs(rel) {
   if (typeof rel !== 'string' || rel.startsWith(DELIVERY_REL_PREFIX) !== true) return ''
   try { return decodeURIComponent(rel.slice(DELIVERY_REL_PREFIX.length)) } catch { return '' }
+}
+
+/**
+ * 统一解析「资产台给的路径」（v1.8.0）。
+ *
+ * 卡片现在会带上 absPath：全局视图里同名的两份文件（不同目录）只靠 relPath
+ * 分不开，而且虚拟根 / 交付项的 relPath 是编码形态。reveal 与 preview 都走这里，
+ * 三种形态一次认全：
+ *   · `@@delivery@@<enc(abs)>` → 交付白名单校验
+ *   · 裸绝对路径（`G:\...` / `\\server\...`）→ 必须在配置根内，或命中交付白名单
+ *   · 其余按相对根路径解析
+ *
+ * 限权口径没有放宽：根外 + 非交付白名单的绝对路径照样返回 null。
+ */
+export async function resolveAssetPath(rawPath, resolved, byteCap) {
+  const text = String(rawPath ?? '')
+  if (text === '') return null
+  const deliveryAbs = deliveryRelToAbs(text)
+  if (deliveryAbs !== '') return await resolveDeliveryAbsolute(deliveryAbs, byteCap)
+  const looksAbsolute = /^[a-zA-Z]:[\\/]/.test(text) || text.startsWith('\\\\')
+  if (looksAbsolute) {
+    let absolute
+    try { absolute = path.resolve(text) } catch { return null }
+    for (const root of Array.isArray(resolved.roots) ? resolved.roots : []) {
+      if (!isInside(root, absolute)) continue
+      try {
+        const stat = await fsp.stat(absolute)
+        if (stat.isFile() && stat.size > 0 && stat.size <= byteCap) return { absolute, stat, root }
+      } catch {
+        // 这个根下打不开，继续看下一个
+      }
+    }
+    return await resolveDeliveryAbsolute(absolute, byteCap)
+  }
+  return await resolveReadable(resolved.roots, text, resolved, byteCap)
 }
 
 /**
@@ -1604,21 +1639,32 @@ export function registerOpsRoute(ctx, config) {
 
 
 
-          // 图纸预览：DXF / DWG → SVG。
-          // 只允许资产台登记过的路径：root 内走 resolveReadable，产出根外走交付白名单。
+          // 图纸预览：DXF / DWG → SVG；PDF → 每页 PNG；Office → 纯文本（v1.8.0）。
+          // 只允许资产台登记过的路径：根内走统一解析，根外只认交付白名单。
           if (op === 'preview') {
             const previewPath = String(body?.path ?? '')
-            let previewAbs = ''
-            if (previewPath.startsWith('@@delivery@@')) {
-              const foundDelivery = await resolveDeliveryAbsolute(
-                decodeURIComponent(previewPath.slice('@@delivery@@'.length)), resolved.maxMediaBytes)
-              if (foundDelivery !== null) previewAbs = foundDelivery.absolute
-            } else {
-              const foundInRoot = await resolveReadable(resolved.roots, previewPath, resolved, resolved.maxMediaBytes)
-              if (foundInRoot !== null) previewAbs = foundInRoot.absolute
-            }
+            const foundPreview = await resolveAssetPath(previewPath, resolved, resolved.maxMediaBytes)
+            const previewAbs = foundPreview === null ? '' : foundPreview.absolute
             if (previewAbs === '') {
               return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
+            }
+            // v1.8.0：Office 不产图，产一段文字 —— 卡片缩略图直接显示前几行，
+            // 点开仍由前端交宿主右侧栏（源文件实时刷新）。缓存与图纸同一个目录。
+            const previewExt = path.extname(previewAbs).toLowerCase()
+            if (OFFICE_TEXT_EXTS.has(previewExt)) {
+              const office = await renderOfficePreview(previewAbs)
+              if (office.ok !== true) {
+                return json({
+                  ok: false,
+                  error: { code: String(office.reason ?? 'office-text-failed'), message: '这份文档暂时无法读取文字' },
+                })
+              }
+              return json({
+                ok: true,
+                kind: 'text',
+                text: office.text,
+                cached: office.cached === true,
+              })
             }
             const preview = await renderPreview(previewAbs, resolved)
             if (preview.ok !== true) {
@@ -2339,12 +2385,11 @@ export function registerOpsRoute(ctx, config) {
             LOG_RESOLVE('reveal: 开始', { path: body?.path, mode: body?.mode })
 
             // 定位文件不该受大小限制 —— 只校验存在 + 是否文件 + 路径越界。
-            // 传 Infinity 让 resolveReadable 的 size 检查失效（它只跳过 size > cap 的项）。
+            // 传 Infinity 让 resolveAssetPath 的 size 检查失效（它只跳过 size > cap 的项）。
+            // v1.8.0：三种路径形态（相对根 / @@delivery@@ / 裸绝对路径）统一解析，
+            // 卡片带 absPath 后不再靠 front-end 拼相对路径。
             const rawPath = String(body?.path ?? '')
-            const deliveryAbs = deliveryRelToAbs(rawPath)
-            const found = deliveryAbs !== ''
-              ? await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)
-              : await resolveReadable(resolved.roots, rawPath, resolved, Number.MAX_SAFE_INTEGER)
+            const found = await resolveAssetPath(rawPath, resolved, Number.MAX_SAFE_INTEGER)
             if (found === null) {
               return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
             }
@@ -2358,6 +2403,20 @@ export function registerOpsRoute(ctx, config) {
               let child
               let via
               let command
+              /**
+               * v1.8.0：Windows 上必须**自己控制引号位置**，不能让 Node 代劳。
+               *
+               * 真实现场（老板实测）：PPT 的「打开所在位置」跳到了「此电脑 → 文档」。
+               * 原因是 Node 的 spawn 发现参数里有空格，会把**整个参数**包一层引号：
+               *   `/select,G:\...\配色 方案.pptx` → `"/select,G:\...\配色 方案.pptx"`
+               * 而 explorer 只认 `/select,` 后面紧跟引号的形式，参数整体被引号包住时
+               * 它解析失败 → 退回默认位置「文档」。文件名没空格的图就正常，所以以前没暴露。
+               *
+               * 修法：`windowsVerbatimArguments: true` 关掉 Node 的自动 quoting，
+               * 命令行由我们拼成 `explorer.exe /select,"<abs>"` —— 引号只包路径。
+               * 路径里不可能出现双引号（Windows 文件名禁止），无需转义。
+               */
+              const quoted = `"${absolute}"`
 
               if (process.platform === 'win32') {
                 if (mode === 'play') {
@@ -2365,22 +2424,22 @@ export function registerOpsRoute(ctx, config) {
                   // dwg / dxf 这类非可执行文件会报 spawn EFTYPE（老板实测）。
                   // 改用 explorer.exe 打开：与下面 /select 分支同一条已验证通道，
                   // 由 explorer 按系统关联把文件交给 AutoCAD / 播放器 / 记事本。
-                  // **路径不加引号**，交给 Node 的 spawn 自动 quoting（历史 cmd start 坑）。
                   via = 'win32-explorer-open'
-                  command = `explorer.exe ${absolute}`
+                  command = `explorer.exe ${quoted}`
                   // 不要 windowsHide：实测它会抑制 explorer 窗口显示。
-                  child = spawn('explorer.exe', [absolute], {
+                  child = spawn('explorer.exe', [quoted], {
+                    windowsVerbatimArguments: true,
                     detached: true, stdio: 'ignore',
                   })
                 } else {
-                  // explorer /select：**路径不加引号**，交给 Node 的 spawn 自动 quoting。
-                  // argv 实测为 `/select,G:\DSH产出\...\x.png`（干净，无字面引号）。
+                  // explorer /select：引号只包路径，见上面注释。
                   via = 'win32-explorer-select'
-                  command = `explorer.exe /select,${absolute}`
+                  command = `explorer.exe /select,${quoted}`
                   // ⚠️ **不要加 windowsHide**：实测它会抑制 explorer 的窗口显示
                   // （变量隔离：windowsHide:true → 窗口 0→0 不开；false/不设 → 0→1 正常）。
                   // reveal 的目的就是让用户看见窗口，隐藏它等于没做。
-                  child = spawn('explorer.exe', [`/select,${absolute}`], {
+                  child = spawn('explorer.exe', [`/select,${quoted}`], {
+                    windowsVerbatimArguments: true,
                     detached: true, stdio: 'ignore',
                   })
                 }
