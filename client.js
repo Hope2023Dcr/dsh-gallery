@@ -1210,6 +1210,9 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideHint: '把选中的全部文件从列表隐藏（不动文件，可在设置里恢复）',
       ctxUnhide: '取消隐藏',
       ctxReveal: '打开文件所在位置',
+      ctxOpenInCad: '用 AutoCAD 打开',
+      cadOpenOk: '已交给 AutoCAD 打开',
+      cadOpenFailed: '打开失败：{message}',
       ctxCopy: '写进输入框',
       ctxDelete: '删除文件',
       ctxDeleteSelected: '删除选中的 {n} 个文件',
@@ -1759,6 +1762,9 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchHideHint: 'Hide every selected file from the list (files untouched; restore in settings)',
       ctxUnhide: 'Unhide',
       ctxReveal: 'Open file location',
+      ctxOpenInCad: 'Open in AutoCAD',
+      cadOpenOk: 'Opened with AutoCAD',
+      cadOpenFailed: 'Could not open: {message}',
       ctxCopy: 'Write into chat input',
       ctxDelete: 'Delete file',
       ctxDeleteSelected: 'Delete {n} selected files',
@@ -5965,6 +5971,9 @@ function serializeFeedback(feedback) {
         // 「查看原图」只对图片出现：文件卡片没有原图概念，避免无效按钮
         actions.onOpenOriginal !== undefined
           ? entry('original', t('ctxOpenOriginal'), '🔍', () => actions.onOpenOriginal())
+          : null,
+        actions.onOpenExternal !== undefined
+          ? entry('openExternal', t('ctxOpenInCad'), '🖥', () => actions.onOpenExternal())
           : null,
         actions.onHide !== undefined
           ? entry('hide', actions.hideLabel ?? t('ctxHide'), '🚫', () => actions.onHide())
@@ -11970,6 +11979,36 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }
       }, [t])
 
+      /**
+       * v1.7.6：图纸用本机 AutoCAD 打开。
+       * 复用 host 现成的 reveal mode=play —— 直接 spawn 文件走系统关联，
+       * 不碰宿主 API、不改 ezdxf 管线。dwg/dxf 已关联到 AutoCAD 2023。
+       */
+      const isDrawingItem = React.useCallback((it) => {
+        const ext = String(it?.extension ?? '').toLowerCase().replace(/^\./, '')
+        return ext === 'dxf' || ext === 'dwg'
+      }, [])
+      const doOpenExternal = React.useCallback(async (item) => {
+        if (!item) return
+        try {
+          const payload = await callHost('reveal', { path: item.relPath, mode: 'play' })
+          if (payload?.ok === false) throw new Error(payload?.error?.message ?? t('errorTitle'))
+          showPasteNotice('ok', t('cadOpenOk'))
+        } catch (error) {
+          console.error('dsh-gallery: 打开图纸失败', error)
+          showPasteNotice('fail', format(t('cadOpenFailed'), { message: String(error?.message ?? error) }))
+        }
+      }, [t, showPasteNotice])
+
+      /** v1.7.6：图纸一律外开；PDF / 文本仍走浮层。 */
+      const openDrawingOrExternal = React.useCallback((abs, item) => {
+        if (isDrawingItem(item)) {
+          void doOpenExternal(item)
+          return true
+        }
+        return openDrawingPreview(abs, item)
+      }, [isDrawingItem, doOpenExternal, openDrawingPreview])
+
       /** 粘贴/操作提示（成功/失败）的声明已提前到 doHide 之前（带按钮 + 撤销栈）。 */
 
       /**
@@ -13541,7 +13580,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           void callHost('reveal', { path: item.relPath })
             .catch((e) => console.error('dsh-gallery: reveal 失败', e))
         },
-        // 点卡片 / 回车：图纸走 SVG 浮层，其余（文本 / 通用文件）走 DSH 右侧栏预览，
+        // 点卡片 / 回车：图纸（dwg/dxf）走本机 AutoCAD 外开，其余走 DSH 右侧栏预览，
         // 侧栏打不开时兜底把绝对路径复制出来（老文件卡就是这个行为，不能退化）。
         onPreviewDoc: (target, absHint) => {
           const abs = typeof absHint === 'string' && absHint !== ''
@@ -13565,6 +13604,11 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           const ext = (fileName.match(/\.([^.]+)$/)?.[1] ?? '').toLowerCase()
           // 图纸：宿主没有矢量渲染器，保留插件 SVG 浮层（滚轮放大）。
           const DRAWING_EXTS = new Set(['dxf', 'dwg'])
+          // v1.7.6：图纸不再进乱糟糟的 SVG 浮层，直接交本机 AutoCAD 打开。
+          if (DRAWING_EXTS.has(ext)) {
+            void doOpenExternal(target)
+            return
+          }
           // 宿主 documentpreview 明确打不开的二进制/媒体（与 app.asar 的
           // UNVIEWABLE_BINARY_EXTENSIONS 对齐，宿主此时不会加 text 兜底）。
           const UNVIEWABLE_EXTS = new Set([
@@ -13860,7 +13904,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 openViewer(pos, anchorEl ?? null, list, false, { sessionId: groupKey, title: groupMeta?.title ?? '' })
               },
               // 2026-12-03：全局分组里的图纸 / PDF 也走文档预览
-              onPreviewDoc: (target) => { openDrawingPreview(target?.absPath ?? '', target) },
+              onPreviewDoc: (target) => { openDrawingOrExternal(target?.absPath ?? '', target) },
             }), item, `${groupKey}:${item.relPath}`)
           }
 
@@ -14246,7 +14290,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       ? fileCardExtras(item)
                       : {
                           onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
-                          onPreviewDoc: (target, absHint) => { openDrawingPreview(absHint || target?.absPath || '', target) },
+                          onPreviewDoc: (target, absHint) => { openDrawingOrExternal(absHint || target?.absPath || '', target) },
                         }),
                     onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
                     onContextMenu: openContextMenu,
@@ -14290,7 +14334,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       ? fileCardExtras(item)
                       : {
                           onOpen: (opened, anchorEl) => openViewerByItem(opened, false),
-                          onPreviewDoc: (target, absHint) => { openDrawingPreview(absHint || target?.absPath || '', target) },
+                          onPreviewDoc: (target, absHint) => { openDrawingOrExternal(absHint || target?.absPath || '', target) },
                         }),
                     onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) },
                     onContextMenu: openContextMenu,
@@ -14899,6 +14943,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 ? format(t('ctxHideSelected'), { n: selected.size })
                 : undefined,
               onReveal: () => { void doReveal(ctxMenu.item) },
+              // v1.7.6：图纸类加「用 AutoCAD 打开」；其余文件不显示这个入口。
+              ...(isDrawingItem(ctxMenu.item)
+                ? { onOpenExternal: () => { void doOpenExternal(ctxMenu.item) } }
+                : {}),
               // v0.17.0：【写进输入框】而不是复制到剪贴板 —— 少一步粘贴。
               // 写不进 composer 时自动退回剪贴板（见 writeAssetToComposer）。
               onCopy: () => { writeAssetToComposer(ctxMenu.item, ctxMenu.absPath) },
