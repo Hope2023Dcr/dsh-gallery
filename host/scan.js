@@ -2499,16 +2499,22 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     generatedAt: now,
     items: visible,
     // v1.6.8：当前对话专属的只读交付分区（全局视图恒为空）
-    delivered: isSession ? delivered : [],
+    delivered: isSession ? delivered.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
     // 2026-12-02：Agent 读过但没有写出证据的文件，单独给「引用资料」分区
-    referenced: isSession ? referenced : [],
+    // v1.7.5：引用类隐藏后不再展示（删除=隐藏），与文件画廊主列表同一套 hiddenSet。
+    referenced: isSession ? referenced.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
     total,
     // 2026-12-02：本对话「本次产出」里属于当前画廊类型的条数。
     // 单独给，不动 total —— total 是资产根内条数，分页页码靠它算；
     // 前端把两者相加显示「62 / 62 条」，交付分区本身不分页。
     // 2026-12-03：全局分支还要算上历史对话的产出根外交付（globalHistoryDeliveries），
     // 否则它们进了 groups 的 files 却不进这里，组内之和会大于「总数 + 交付」。
-    deliveredTotal: (isSession ? delivered : [...globalCurrentDeliveries, ...globalHistoryDeliveries]).filter(deliveryKindMatch).length,
+    // v1.7.5：引用资料的「删除」= 隐藏 = 取消展示。delivered / referenced 走的是
+    // @@delivery@@ 虚拟路径，原来直接返回、没过 hiddenSet，导致隐藏写了设置但刷新后照样出现。
+    // 这里按 relPath 精确过滤（文件仍在磁盘上，只是不列出），deliveredAbsSet 不动，
+    // 避免隐藏后从分区消失却又从主列表冒出来。
+    deliveredTotal: (isSession ? delivered.filter((d) => !hiddenSet.has(String(d?.relPath ?? '')))
+      : [...globalCurrentDeliveries, ...globalHistoryDeliveries]).filter(deliveryKindMatch).length,
     // 2026-11-15：分类小数字按「本视图全部」算，不能只数第一页 60 张。
     // 全局视图靠 groups[].counts，当前对话视图没有 groups，前端以前只能数 items，
     // 结果与全局「当前对话」组的小标签对不上（老板 19:18 实测报的）。

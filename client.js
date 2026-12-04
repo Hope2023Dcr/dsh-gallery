@@ -1218,6 +1218,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       ctxDeletePartial: '已移到回收区 {n} 个，{fail} 个失败',
       batchDeleteSelected: '删除所选',
       batchDeleteHint: '删除选中的全部文件（会二次确认，不可恢复）',
+      deliveryDeleteWarn: '其中 {n} 个是引用资料，只会取消展示，不删除原文件（可在设置恢复）',
       // 2026-11-25 按标签圈选：把某一类下的文件一次选中，再交给批量动作
       legendPick: '选',
       legendPickHint: '把「{label}」下的文件全部选中（已全选时再点一次取消）',
@@ -1766,6 +1767,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       ctxDeletePartial: 'Moved {n} to Trash, {fail} failed',
       batchDeleteSelected: 'Delete selected',
       batchDeleteHint: 'Delete every selected file (asks for confirmation, cannot be undone)',
+      deliveryDeleteWarn: '{n} referenced file(s) will only be hidden from the list; original files are untouched (restore in settings)',
       legendPick: 'Pick',
       legendPickHint: 'Select every file labeled "{label}" (click again to clear)',
       legendPickEmpty: 'Nothing in this category yet',
@@ -11975,35 +11977,51 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 2026-11-25：批量选中时一次删完全部 —— Host 的 delete 接受 paths 数组，
        * 单条只是长度 1 的特例，两侧不再有两套逻辑。
        */
+      // v1.7.5：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
+      // 批量混选时在这里分流：引用类走 hide，产出 / 素材才走真删，绝不误删外部文件。
+      const isDeliveryItem = (it) => String(it?.relPath ?? '').startsWith('@@delivery@@') && it?.origin !== 'produced'
       const doDelete = React.useCallback(async () => {
         const target = deleteTarget
         if (target === null || target.busy === true) return
         const items = Array.isArray(target.items) ? target.items : []
-        const rels = items.map((it) => String(it?.relPath ?? '')).filter((rp) => rp !== '')
-        if (rels.length === 0) { setDeleteTarget(null); return }
+        const hideRels = items.filter(isDeliveryItem).map((it) => String(it?.relPath ?? '')).filter((rp) => rp !== '')
+        const rels = items.filter((it) => !isDeliveryItem(it)).map((it) => String(it?.relPath ?? '')).filter((rp) => rp !== '')
+        if (hideRels.length === 0 && rels.length === 0) { setDeleteTarget(null); return }
         setDeleteTarget({ ...target, busy: true })
         try {
-          const payload = await callHost('delete', { paths: rels, confirm: true })
-          if (payload?.ok === false) throw new Error(payload?.error?.message ?? t('errorTitle'))
-          const deletedCount = Array.isArray(payload?.deletedPaths) ? payload.deletedPaths.length : 0
-          const undoToken = String(payload?.undoToken ?? '')
-          const failed = (Array.isArray(payload?.failed) ? payload.failed.length : 0)
-            + (Array.isArray(payload?.notFound) ? payload.notFound.length : 0)
-          const undoActions = undoToken === ''
-            ? null
-            : [{ label: t('undoAction'), onClick: () => { void undoRef.current?.() } }]
-          if (deletedCount > 0 && undoToken !== '') {
-            pushUndo({ kind: 'delete', token: undoToken, count: deletedCount })
+          let hiddenCount = 0
+          if (hideRels.length > 0) {
+            const hidePayload = await callHost('hide', { paths: hideRels })
+            if (hidePayload?.ok === false) throw new Error(hidePayload?.error?.message ?? t('errorTitle'))
+            hiddenCount = hideRels.length
+            pushUndo({ kind: 'hide', rels: hideRels })
           }
-          if (failed > 0) {
-            showPasteNotice('fail', format(t('ctxDeletePartial'), { n: deletedCount, fail: failed }), undoActions)
-          } else if (deletedCount > 0) {
-            showPasteNotice('ok', format(t('undoDeleteOk'), { n: deletedCount }), undoActions)
+          let deletedCount = 0
+          let failed = 0
+          let undoToken = ''
+          if (rels.length > 0) {
+            const payload = await callHost('delete', { paths: rels, confirm: true })
+            if (payload?.ok === false) throw new Error(payload?.error?.message ?? t('errorTitle'))
+            deletedCount = Array.isArray(payload?.deletedPaths) ? payload.deletedPaths.length : 0
+            undoToken = String(payload?.undoToken ?? '')
+            failed = (Array.isArray(payload?.failed) ? payload.failed.length : 0)
+              + (Array.isArray(payload?.notFound) ? payload.notFound.length : 0)
+            if (deletedCount > 0 && undoToken !== '') {
+              pushUndo({ kind: 'delete', token: undoToken, count: deletedCount })
+            }
           }
+          const undoActions = (undoToken !== '' || hiddenCount > 0)
+            ? [{ label: t('undoAction'), onClick: () => { void undoRef.current?.() } }]
+            : null
+          const parts = []
+          if (deletedCount > 0) parts.push(format(t('undoDeleteOk'), { n: deletedCount }))
+          if (hiddenCount > 0) parts.push(format(t('undoHideOk'), { n: hiddenCount }))
+          if (failed > 0) parts.push(format(t('ctxDeletePartial'), { n: deletedCount, fail: failed }))
+          showPasteNotice(failed > 0 ? 'fail' : 'ok', parts.join('；'), undoActions)
           setDeleteTarget(null)
           setSelected(new Set())
           setBatchMode(false)
-          kickChanges()
+          if (rels.length > 0) kickChanges()
           await load(undefined, kind, scope, page).then((data) => setView({ status: 'ready', data })).catch(() => {})
         } catch (error) {
           console.error('dsh-gallery: 删除失败', error)
@@ -14932,14 +14950,15 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     },
                   }
                 : {}),
-              // 引用资料在产出根之外，删除 / 隐藏 / 改标签一律屏蔽；本次产出不在此列。
-              // 复制文件本体（写系统剪贴板）与打开所在位置（资源管理器定位）是只读操作，
-              // 继续开放；两者仍由 Host 按本次交付白名单解析，前端不拼路径。
-              // 标记（批注 / 区域标记）在查看器里做，走 marks 按 relPath 落盘，不碰原文件。
+              // v1.7.5：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
+              // 保留删除按钮，点了直接走 doHide（带撤销）；改标签仍屏蔽；标记（批注 / 区域）照常开放。
               ...(ctxMenu.isDelivery === true
                 ? {
+                    onDelete: () => {
+                      const curRel = String(ctxMenu.item?.relPath ?? '')
+                      void doHide(selected.size > 1 && selected.has(curRel) ? [...selected] : [ctxMenu.item])
+                    },
                     onHide: undefined,
-                    onDelete: undefined,
                     onEditLabel: undefined,
                     onResetLabel: undefined,
                   }
@@ -15016,9 +15035,15 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               ? deleteItems.map((it) => String(it?.name ?? it?.relPath ?? ''))
               : undefined,
             busy: deleteTarget.busy === true,
-            warn: deleteItems.some((it) => it?.inherited === true)
-              ? t('inheritedDeleteWarn')
-              : (deleteItems.some((it) => it?.shared === true) ? t('sharedDeleteWarn') : null),
+            warn: (() => {
+              const refN = deleteItems.filter(isDeliveryItem).length
+              const base = deleteItems.some((it) => it?.inherited === true)
+                ? t('inheritedDeleteWarn')
+                : (deleteItems.some((it) => it?.shared === true) ? t('sharedDeleteWarn') : null)
+              return refN > 0
+                ? (base ? base + '；' : '') + format(t('deliveryDeleteWarn'), { n: refN })
+                : base
+            })(),
             onCancel: () => setDeleteTarget(null),
             onConfirm: () => { void doDelete() },
           })
