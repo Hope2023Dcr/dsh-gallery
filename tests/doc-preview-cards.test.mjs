@@ -168,7 +168,8 @@ test('D7 滚轮以光标为不动点缩放', () => {
     '触控板横滚 / 行模式滚轮 deltaY 可能是 0')
   assert.ok(CLIENT.includes('const factor = delta > 0 ? 1 / 1.18 : 1.18'))
 
-  const zoomTo = sliceFrom('const zoomDrawingTo')
+  // 2026-12-04：量 fit 尺寸的三级兜底让函数变长，切片窗口跟着放宽
+  const zoomTo = sliceFrom('const zoomDrawingTo', 2600)
   assert.ok(zoomTo.includes('ux: (node.scrollLeft + ax) / cur'), '按当前倍率反推内容坐标，锚点才不会偏')
   assert.ok(zoomTo.includes('Math.min(DRAWING_MAX_ZOOM, Math.max(1, target))'), '下限 1 倍，上限封顶')
   assert.ok(zoomTo.includes('setDrawingZoom(zoom)'), '倍率要推给 React，否则画面不动')
@@ -229,14 +230,18 @@ function loadZoomDrawingTo() {
   const fakeReact = { useCallback: (fn) => fn }
   const zoomRef = { current: 1 }
   const anchorRef = { current: null }
-  const body = { scrollLeft: 0, scrollTop: 0 }
+  const baseRef = { current: null }
+  // querySelector 返回 null：模拟「量不到 fit 尺寸」，让缩放走兜底路径；
+  // px 那条路另有 D13 覆盖。
+  const body = { scrollLeft: 0, scrollTop: 0, querySelector: () => null }
   const fn = new Function(
-    'React', 'DRAWING_MAX_ZOOM', 'drawingZoomRef', 'drawingAnchorRef', 'drawingBodyRef', 'setDrawingZoom',
+    'React', 'DRAWING_MAX_ZOOM', 'drawingZoomRef', 'drawingAnchorRef', 'drawingBodyRef', 'drawingBaseRef', 'setDrawingZoom',
     `${block}; return zoomDrawingTo;`,
-  )(fakeReact, 20, zoomRef, anchorRef, { current: body }, () => {})
+  )(fakeReact, 20, zoomRef, anchorRef, { current: body }, baseRef, () => {})
   return {
     zoomDrawingTo: fn,
     body,
+    base: baseRef,
     zoom: () => zoomRef.current,
     /** 复刻 useLayoutEffect：尺寸更新后按锚点校正滚动 */
     flush() {

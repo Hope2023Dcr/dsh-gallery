@@ -43,13 +43,15 @@ test('W2 滚轮监听挂在浮层根节点且用 capture 阶段', () => {
   assert.ok(!/node\.addEventListener\('wheel'/.test(body), '仍然绑在旧的正文容器变量上')
 })
 
-test('W3 handler 读 ref 取状态，依赖数组里不再有 drawingPreview', () => {
+test('W3 handler 读 ref 取状态；监听依赖必须含 drawingPreview', () => {
   const body = wheelEffect()
   assert.match(body, /const preview = drawingPreviewRef\.current/)
   assert.match(body, /preview\.status !== 'ready'/)
-  const tail = CLIENT.slice(CLIENT.indexOf('layer.addEventListener(\'wheel\''), CLIENT.indexOf('const showPasteNotice'))
-  assert.match(tail, /\}, \[zoomDrawingTo\]\)/, '依赖数组应只剩稳定的 zoomDrawingTo')
-  assert.ok(!/\[drawingPreview, zoomDrawingTo\]/.test(CLIENT), '旧依赖数组残留，会导致重绑时机漏掉')
+  // 浮层是「打开后才渲染」的节点：挂载那一刻 layer ref 还是 null，
+  // 依赖里只放稳定的 zoomDrawingTo 会让 effect 永不重跑 —— 监听压根绑不上
+  // （2026-12-04 踩过：滚轮连百分比都不变）。滚轮本身不改 drawingPreview，不会重绑。
+  const tail = CLIENT.slice(CLIENT.indexOf("layer.addEventListener('wheel'"), CLIENT.indexOf('const showPasteNotice'))
+  assert.match(tail, /\}, \[drawingPreview, zoomDrawingTo\]\)/, '依赖里必须带 drawingPreview')
 })
 
 test('W4 缩放仍走布局尺寸（zoomDrawingTo），没有退化成 transform 拉大', () => {
@@ -63,4 +65,20 @@ test('W5 ready 之前不吃滚轮，多页 PDF 在 100% 时让位给翻页', () 
   assert.match(body, /if \(preview === null \|\| preview\.status !== 'ready'\) return/)
   assert.match(body, /const multiPage = preview\.mode === 'pdf' && \(preview\.urls \|\| \[\]\)\.length > 1/)
   assert.match(body, /if \(multiPage && cur === 1\) return/)
+})
+
+test('W6 放大按「fit 尺寸 × 倍率」给 px，并放开 max-width / max-height', () => {
+  // 老板实测：滚轮时百分比数字在跳、画面一动不动。
+  // 病根是拿「舞台百分比 + img 的 max-height:100%」去跟随，百分比高度在宿主布局里没解析出来。
+  assert.match(CLIENT, /width: Math\.round\(drawingBaseRef\.current\.w \* drawingZoom\) \+ 'px'/,
+    '放大后 img 宽度必须给绝对 px')
+  assert.match(CLIENT, /height: Math\.round\(drawingBaseRef\.current\.h \* drawingZoom\) \+ 'px'/,
+    '放大后 img 高度必须给绝对 px')
+  assert.match(CLIENT, /maxWidth: 'none',[\s\S]{0,40}maxHeight: 'none',/,
+    'max-* 不放开的话会把尺寸又压回 fit 原样（就是画面不动的直接原因）')
+  // 基准来自「适应窗口」时的真实显示尺寸；回 100% 要清掉，窗口变过能重新量
+  assert.match(CLIENT, /drawingBaseRef\.current = \{ w, h \}/)
+  assert.match(CLIENT, /drawingBaseRef\.current = null/)
+  // 舞台在放大态不再按百分比胀，交给 img 的 px 撑开
+  assert.match(CLIENT, /drawingPreview\.mode === 'svg' && drawingZoom > 1 && drawingBaseRef\.current !== null[\s\S]{0,80}width: 'auto', height: 'auto'/)
 })

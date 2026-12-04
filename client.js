@@ -11919,12 +11919,23 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        */
       const drawingLayerRef = React.useRef(null)
       const drawingPreviewRef = React.useRef(null)
+      /**
+       * 「适应窗口」时图的实际显示尺寸 { w, h }（首次放大那一刻量一次）。
+       *
+       * 2026-12-04 宿主实测：滚轮调了倍率、百分比数字会跳，**画面却一动不动**。
+       * 原因是放大靠给舞台设 height:200%、再由 img 的 max-height:100% 跟随 ——
+       * 百分比高度在真实布局里没解析出来，img 一直被 fit 尺寸卡着。
+       * 改成量出 fit 的 px 尺寸再乘倍率，从此与百分比解析无关。
+       */
+      const drawingBaseRef = React.useRef(null)
       const drawingDragRef = React.useRef(null)
       // 滚轮 handler 读这份 ref（读不到渲染期闭包），避免把状态对象塞进监听依赖。
       React.useEffect(() => { drawingPreviewRef.current = drawingPreview }, [drawingPreview])
       const resetDrawingView = React.useCallback(() => {
         drawingZoomRef.current = 1
         drawingAnchorRef.current = null
+        // 回到 100% 后重新按当时的窗口量一次 fit 尺寸（窗口可能已经变过）
+        drawingBaseRef.current = null
         setDrawingZoom(1)
         const node = drawingBodyRef.current
         if (node !== null) {
@@ -11942,6 +11953,33 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         if (Math.abs(zoom - cur) < 1e-3) return
         const node = drawingBodyRef.current
         if (node !== null) {
+          // 首次放大：把此刻「适应窗口」的显示尺寸记下来，后续倍率都乘它。
+          // 三级兜底 —— offset 尺寸为 0（刚 decode 完、display:contents 之类）时往下退，
+          // 实在量不到就用固有比例塞进容器，绝不因为量不到就走回百分比那条老路。
+          if (drawingBaseRef.current === null) {
+            const img = node.querySelector('.dg-drawingImg')
+            if (img !== null) {
+              let w = img.offsetWidth
+              let h = img.offsetHeight
+              if (!(w > 0) || !(h > 0)) {
+                const rect = img.getBoundingClientRect()
+                w = rect.width
+                h = rect.height
+              }
+              if (!(w > 0) || !(h > 0)) {
+                const nw = Number(img.naturalWidth) || 0
+                const nh = Number(img.naturalHeight) || 0
+                const boxW = node.clientWidth || 0
+                const boxH = node.clientHeight || 0
+                if (nw > 0 && nh > 0 && boxW > 0 && boxH > 0) {
+                  const k = Math.min(boxW / nw, boxH / nh)
+                  w = nw * k
+                  h = nh * k
+                }
+              }
+              if (w > 0 && h > 0) drawingBaseRef.current = { w, h }
+            }
+          }
           drawingAnchorRef.current = {
             ux: (node.scrollLeft + ax) / cur,
             uy: (node.scrollTop + ay) / cur,
@@ -12116,7 +12154,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         // capture：滚轮落在 <img>、滚动条或任何子元素上都先到这里；passive:false 才能 preventDefault。
         layer.addEventListener('wheel', onWheel, { passive: false, capture: true })
         return () => layer.removeEventListener('wheel', onWheel, { capture: true })
-      }, [zoomDrawingTo])
+        // 依赖里必须带 drawingPreview：浮层是「打开后才渲染」的节点，
+        // 挂载那一刻 ref 还是 null，只靠稳定的 zoomDrawingTo 会让 effect 永远不再跑 ——
+        // 结果就是监听压根没绑上（滚轮连百分比都不变）。滚轮本身不改 drawingPreview，不会重绑。
+      }, [drawingPreview, zoomDrawingTo])
       const showPasteNotice = React.useCallback((kindOf, text, actions) => {
         setPasteNotice({
           kind: kindOf,
@@ -15060,16 +15101,21 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                   ? h('div', {
                       className: 'dg-drawingStage',
                       key: 'stage',
-                      style: {
-                        // 放大 = 把布局尺寸按倍率胀大，浏览器按新尺寸重新绘制矢量内容。
-                        // 不用 transform：那是把光栅化结果拉大，倍数一高线条就成块。
-                        width: drawingPreview.mode === 'text' ? '100%' : (drawingZoom * 100) + '%',
-                        // 单图按比例同时撑高，才能整幅「适应窗口」；PDF 页面栈高度交给内容，
-                        // 否则每页被按比例拉高会和页面自身宽高比打架。
-                        ...(drawingPreview.mode === 'pdf' || drawingPreview.mode === 'text'
-                          ? { height: 'auto' }
-                          : { height: (drawingZoom * 100) + '%' }),
-                      },
+                      style:
+                        // 图纸放大后：舞台不再按百分比胀，交给 img 的 px 尺寸自己撑开
+                        //（百分比高度在宿主里没解析成功过，见 drawingBaseRef 的注释）。
+                        drawingPreview.mode === 'svg' && drawingZoom > 1 && drawingBaseRef.current !== null
+                          ? { width: 'auto', height: 'auto' }
+                          : {
+                              // 放大 = 把布局尺寸按倍率胀大，浏览器按新尺寸重新绘制矢量内容。
+                              // 不用 transform：那是把光栅化结果拉大，倍数一高线条就成块。
+                              width: drawingPreview.mode === 'text' ? '100%' : (drawingZoom * 100) + '%',
+                              // 单图按比例同时撑高，才能整幅「适应窗口」；PDF 页面栈高度交给内容，
+                              // 否则每页被按比例拉高会和页面自身宽高比打架。
+                              ...(drawingPreview.mode === 'pdf' || drawingPreview.mode === 'text'
+                                ? { height: 'auto' }
+                                : { height: (drawingZoom * 100) + '%' }),
+                            },
                     },
                       drawingPreview.mode === 'text'
                         ? h('pre', {
@@ -15169,6 +15215,18 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                             src: (drawingPreview.urls || [])[0],
                             alt: drawingPreview.title,
                             draggable: false,
+                            // 放大后按「fit 尺寸 × 倍率」给 px，并把 max-* 放开 ——
+                            // 否则 max-width/max-height:100% 会把尺寸又压回原样（宿主里就是这么「不动」的）。
+                            ...(drawingZoom > 1 && drawingBaseRef.current !== null
+                              ? {
+                                  style: {
+                                    width: Math.round(drawingBaseRef.current.w * drawingZoom) + 'px',
+                                    height: Math.round(drawingBaseRef.current.h * drawingZoom) + 'px',
+                                    maxWidth: 'none',
+                                    maxHeight: 'none',
+                                  },
+                                }
+                              : null),
                           }))
                   : h('div', { className: 'dg-drawingHint', key: 'hint' }, [
                       h('span', { key: 'msg' },
