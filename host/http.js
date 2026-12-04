@@ -1620,7 +1620,8 @@ export function registerOpsRoute(ctx, config) {
             if (previewAbs === '') {
               return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
             }
-            const preview = await renderPreview(previewAbs, resolved)
+            const previewMode = String(body?.mode ?? '')
+            const preview = await renderPreview(previewAbs, resolved, previewMode)
             if (preview.ok !== true) {
               // 200 + ok:false：前端据此显示「无法预览」并给复制 / 定位入口，不弹错误
               return json({
@@ -1630,12 +1631,17 @@ export function registerOpsRoute(ctx, config) {
             }
             // 2026-12-03：PDF 不走 SVG，返回每页 PNG 的 base64（kind='pdf'）。
             // 前端按 kind 决定渲染 <img> 列表还是单张 SVG。
+            // v1.7.10：Office 文档带 crops（每页相对整页的归一化裁剪框），
+            // 前端批注要按它把「页内坐标」换算成「整页坐标」，换档位才不会错位。
             return json({
               ok: true,
               svg: preview.svg,
               kind: preview.kind === 'pdf' ? 'pdf' : 'svg',
               pages: Array.isArray(preview.pages) ? preview.pages : undefined,
               total: preview.total,
+              crops: Array.isArray(preview.crops) ? preview.crops : undefined,
+              office: typeof preview.office === 'string' ? preview.office : '',
+              mode: typeof preview.mode === 'string' ? preview.mode : 'full',
               cached: preview.cached === true,
               ms: preview.ms ?? 0,
             })

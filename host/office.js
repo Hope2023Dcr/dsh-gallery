@@ -76,6 +76,9 @@ export async function officeToPdf(absPath, outPdf) {
   if (converter === null) return ''
   try {
     await fsp.mkdir(path.dirname(outPdf), { recursive: true })
+    // 转换器不允许覆盖已存在的输出（EEXIST）——同名文件残留会让整次转换失败。
+    // 先删旧文件再转，保证「同一份源文件重新转一次」也能成功。
+    await fsp.rm(outPdf, { force: true }).catch(() => {})
     const result = await converter.render(
       { inputPath: absPath, outputPath: outPdf },
       AbortSignal.timeout(120_000),

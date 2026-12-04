@@ -223,16 +223,55 @@ const MAX_PDF_TOTAL_BYTES = 32 * 1024 * 1024
 const PDF_SCALE_TAG = 's4'
 
 /**
+ * Office 预览的取景档位。
+ *
+ * v1.7.10：老板反馈「Excel / Word 预览渲染太大」——整页 A4 铺在浮层里，
+ * 文字缩到看不清。两档取景：
+ *   · fit  —— 浮层首次打开。按内容多少自动取景：
+ *       稀疏 → 只渲染有内容的那块；密集 → 只渲染左上角一小块
+ *               （Excel 含表头的几行几列 / Word 左上角 1/8 页面），字能看清。
+ *   · full —— 点「查看完整内容」。Excel 按内容渲染全（整张表铺开），
+ *               Word 按页面渲染（整页版式）。
+ *
+ * 真 PDF 不用这套：PDF 本来就是分页文档，整页渲染才符合阅读习惯。
+ */
+export const PREVIEW_MODES = new Set(['fit', 'full'])
+
+/** Office 文件按扩展名分两类：表格按内容渲染，文档按页面渲染。 */
+const OFFICE_TABLE_EXTS = new Set(['.xls', '.xlsx'])
+const OFFICE_DOC_EXTS = new Set(['.doc', '.docx'])
+
+/** Office 文件 → LibreOffice Kit 认得的类型串（脚本按这个区分 excel / word）。 */
+function officeKindOf(ext) {
+  if (OFFICE_TABLE_EXTS.has(ext)) return 'excel'
+  if (OFFICE_DOC_EXTS.has(ext)) return 'word'
+  // ppt / pptx 按文档处理：版式跟 Word 一样是分页的。
+  return 'word'
+}
+
+/**
  * PDF → 每页一张 PNG（base64 内联，前端直接 <img>）。
  *
  * 为什么不让 Electron 自己解（<iframe src="blob:...">）：Chromium 的 PDF 阅读器
  * 受 webPreferences.plugins 开关控制，宿主没开就是一片空白，而且前端探测不到失败
  * （跨源 iframe 不给错误回调）。自己渲成图，成功失败都能说清楚。
  * 实测老板那份布局方案：1 页、132ms、236KB。
+ *
+ * @param {string} absPath
+ * @param {string} key
+ * @param {object} config
+ * @param {string} [cacheNameOverride]
+ * @param {string} [inflightKey]
+ * @param {{ office?: string, mode?: string }} [opts]
+ *        office 非空时按 Office 文档处理（裁剪取景），mode = 'fit' | 'full'
  */
-async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey) {
+async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey, opts) {
+  const office = typeof opts?.office === 'string' ? opts.office : ''
+  const mode = opts?.mode === 'fit' ? 'fit' : 'full'
   // 倍率写在文件名里：调了 PDF_RENDER_SCALE 就该重新渲，而不是继续命中旧的低清缓存。
-  const cacheFile = path.join(CACHE_DIR, cacheNameOverride ?? (key + '.pdf.' + PDF_SCALE_TAG + '.json'))
+  // 取景档位也进文件名：fit 与 full 是两张不同的图，不能共用缓存。
+  const suffix = office ? ('.' + office + '.' + mode) : ''
+  const cacheFile = path.join(CACHE_DIR, cacheNameOverride ?? (key + '.pdf.' + PDF_SCALE_TAG + suffix + '.json'))
   // 并发去重的 key 必须与调用方的 inflight key 区分开：
   // renderOffice 用源文件 key 登记了自己的 job，若这里还用同一个 key，
   // renderPdf 会拿到「外层那个还没完成的 job」并 await 它 —— 自己等自己，死锁。
@@ -241,7 +280,16 @@ async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey) {
     const raw = await fsp.readFile(cacheFile, 'utf8')
     const hit = JSON.parse(raw)
     if (Array.isArray(hit?.pages) && hit.pages.length > 0) {
-      return { ok: true, kind: 'pdf', pages: hit.pages, total: hit.total ?? hit.pages.length, cached: true }
+      return {
+        ok: true,
+        kind: 'pdf',
+        pages: hit.pages,
+        total: hit.total ?? hit.pages.length,
+        crops: Array.isArray(hit.crops) ? hit.crops : undefined,
+        office: hit.office ?? '',
+        mode: hit.mode ?? 'full',
+        cached: true,
+      }
     }
   } catch {
     // 没缓存，往下渲染
@@ -255,9 +303,15 @@ async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey) {
     if (py === '') return { ok: false, reason: 'no-python' }
     await fsp.mkdir(CACHE_DIR, { recursive: true })
     const outDir = path.join(os.tmpdir(), 'dsh-gallery-pdf', slot)
+    await fsp.rm(outDir, { recursive: true, force: true }).catch(() => {})
     await fsp.mkdir(outDir, { recursive: true })
     const started = Date.now()
-    const { error, stdout } = await run(py, [RENDER_SCRIPT, '--pdf', absPath, outDir], {
+    const args = [RENDER_SCRIPT, '--pdf', absPath, outDir]
+    if (office !== '') {
+      args.push('--office', office)
+      args.push('--mode', mode)
+    }
+    const { error, stdout } = await run(py, args, {
       timeout: RENDER_TIMEOUT_MS,
       env: renderEnv(config),
     })
@@ -303,9 +357,25 @@ async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey) {
     if (pages.length === 0) return { ok: false, reason: 'empty-preview' }
 
     const payload = { pages, total: Number(parsed.pages) || pages.length }
+    // 取景元数据：每页相对整页的裁剪框（归一化）。前端批注要按它换算坐标。
+    if (Array.isArray(parsed.crops)) payload.crops = parsed.crops
+    if (office !== '') {
+      payload.office = office
+      payload.mode = mode
+    }
     void fsp.writeFile(cacheFile, JSON.stringify(payload), 'utf8').catch(() => {})
     void pruneCache()
-    return { ok: true, kind: 'pdf', pages: payload.pages, total: payload.total, cached: false, ms: Date.now() - started }
+    return {
+      ok: true,
+      kind: 'pdf',
+      pages: payload.pages,
+      total: payload.total,
+      crops: payload.crops,
+      office: payload.office ?? '',
+      mode: payload.mode ?? 'full',
+      cached: false,
+      ms: Date.now() - started,
+    }
   })()
 
   inflight.set(slot, job)
@@ -323,18 +393,31 @@ async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey) {
  * 不另外装 LibreOffice。转换出的 PDF 与页面图都按源文件指纹缓存，
  * 源文件改了（指纹变）自动失效重转。
  *
- * @returns {{ ok: boolean, kind?: string, pages?: unknown[], total?: number, cached?: boolean, ms?: number, reason?: string }}
+ * @param {string} absPath
+ * @param {string} key
+ * @param {object} config
+ * @param {string} office  'excel' | 'word' —— 决定 full 档是「按内容渲染全」还是「按页面渲染」
+ * @param {string} mode    'fit' | 'full'
  */
-async function renderOffice(absPath, key, config) {
+async function renderOffice(absPath, key, config, office, mode) {
   const pdfCache = path.join(CACHE_DIR, key + '.office.pdf')
-  const pageCacheName = key + '.office.pdf.' + PDF_SCALE_TAG + '.json'
+  const pageCacheName = key + '.office.pdf.' + PDF_SCALE_TAG + '.' + office + '.' + mode + '.json'
 
   // 已有页面缓存（源文件指纹没变）→ 直接命中
   try {
     const raw = await fsp.readFile(path.join(CACHE_DIR, pageCacheName), 'utf8')
     const hit = JSON.parse(raw)
     if (Array.isArray(hit?.pages) && hit.pages.length > 0) {
-      return { ok: true, kind: 'pdf', pages: hit.pages, total: hit.total ?? hit.pages.length, cached: true }
+      return {
+        ok: true,
+        kind: 'pdf',
+        pages: hit.pages,
+        total: hit.total ?? hit.pages.length,
+        crops: Array.isArray(hit.crops) ? hit.crops : undefined,
+        office: hit.office ?? office,
+        mode: hit.mode ?? mode,
+        cached: true,
+      }
     }
   } catch {
     // 没缓存，往下转
@@ -362,7 +445,11 @@ async function renderOffice(absPath, key, config) {
     }
 
     // 走已有的 PDF → 每页 PNG 管线，用独立的缓存文件名（不能和真 PDF 混用）
-    const rendered = await renderPdf(pdfPath, key, config, pageCacheName, key + '.office-pdf')
+    // inflight key 也要带档位：fit 与 full 是两次独立渲染，不能互相等待。
+    const rendered = await renderPdf(pdfPath, key, config, pageCacheName, key + '.office-pdf.' + mode, {
+      office,
+      mode,
+    })
     return { ...rendered, ms: Date.now() - started }
   })()
 
@@ -377,9 +464,13 @@ async function renderOffice(absPath, key, config) {
 /**
  * 生成（或复用缓存的）SVG 预览。
  *
- * @returns {{ ok: boolean, svg?: string, cached?: boolean, ms?: number, reason?: string }}
+ * @param {string} absPath
+ * @param {object} config
+ * @param {string} [mode] 'fit' | 'full' —— Office 文档的取景档位（真 PDF 忽略）
+ * @returns {{ ok: boolean, svg?: string, kind?: string, pages?: unknown[], total?: number,
+ *            crops?: number[][], office?: string, mode?: string, cached?: boolean, ms?: number, reason?: string }}
  */
-export async function renderPreview(absPath, config) {
+export async function renderPreview(absPath, config, mode) {
   if (typeof absPath !== 'string' || absPath === '') return { ok: false, reason: 'bad-path' }
   const ext = path.extname(absPath).toLowerCase()
   if (!PREVIEW_EXTS.has(ext)) return { ok: false, reason: 'unsupported-ext' }
@@ -397,7 +488,15 @@ export async function renderPreview(absPath, config) {
   // v1.7.9：Office 文档先经宿主自带 LibreOffice Kit 转 PDF，再走同一条
   // PDF → 每页 PNG 管线（pypdfium2）。这样 doc/docx/xls/xlsx/ppt/pptx 与 PDF
   // 共用同一套预览层，缩放 / 拖动 / 框选批注行为完全一致。
-  if (OFFICE_EXTS.has(ext)) return renderOffice(absPath, key, config)
+  //
+  // v1.7.10：整页渲染太大，文字看不清。Office 走 fit / full 两档取景：
+  //   fit  = 按内容多少自动取景（稀疏裁内容区 / 密集裁左上角一小块）
+  //   full = Excel 按内容渲染全、Word 按页面渲染
+  if (OFFICE_EXTS.has(ext)) {
+    const office = officeKindOf(ext)
+    const want = PREVIEW_MODES.has(mode) ? mode : 'fit'
+    return renderOffice(absPath, key, config, office, want)
+  }
   if (memory.has(key)) return { ok: true, svg: memory.get(key), cached: true }
 
   const cacheFile = path.join(CACHE_DIR, key + '.svg')
