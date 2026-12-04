@@ -157,12 +157,16 @@ function sliceFrom(marker, size = 1100) {
 
 test('D7 滚轮以光标为不动点缩放', () => {
   assert.ok(CLIENT.includes('DRAWING_MAX_ZOOM'), '图纸要独立于图片查看器的缩放上限')
-  assert.ok(CLIENT.includes("node.addEventListener('wheel', onWheel, { passive: false })"),
-    'passive:false 才能 preventDefault，否则滚轮穿透去滚资产网格')
+  // 2026-12-04：监听从正文容器提到浮层根节点，并走 capture —— 滚轮落在标题栏、
+  // 滚动条、提示条边缘也要能缩放（老板报「CAD 滚轮放大不起作用」）。
+  assert.ok(CLIENT.includes("layer.addEventListener('wheel', onWheel, { passive: false, capture: true })"),
+    'passive:false 才能 preventDefault；capture 保证落在任何子元素上的滚轮都先到这里')
   assert.ok(CLIENT.includes('event.preventDefault()'), '拦下默认滚动')
   assert.ok(CLIENT.includes('zoomDrawingTo(cur * factor, event.clientX - rect.left, event.clientY - rect.top)'),
     '传光标在容器内的位置，滚动量由 zoomDrawingTo 内部并进去')
-  assert.ok(CLIENT.includes('const factor = event.deltaY > 0 ? 1 / 1.18 : 1.18'))
+  assert.ok(CLIENT.includes('const delta = event.deltaY !== 0 ? event.deltaY : event.deltaX'),
+    '触控板横滚 / 行模式滚轮 deltaY 可能是 0')
+  assert.ok(CLIENT.includes('const factor = delta > 0 ? 1 / 1.18 : 1.18'))
 
   const zoomTo = sliceFrom('const zoomDrawingTo')
   assert.ok(zoomTo.includes('ux: (node.scrollLeft + ax) / cur'), '按当前倍率反推内容坐标，锚点才不会偏')
@@ -201,7 +205,8 @@ test('D9 缩放控件与状态隔离', () => {
 })
 
 test('D10 多页 PDF 在 100% 时把滚轮让给浏览器翻页', () => {
-  assert.ok(CLIENT.includes("const multiPage = drawingPreview.mode === 'pdf' && (drawingPreview.urls || []).length > 1"))
+  // 2026-12-04：handler 改读 ref 里的最新状态（preview），不再直接用状态变量。
+  assert.ok(CLIENT.includes("const multiPage = preview.mode === 'pdf' && (preview.urls || []).length > 1"))
   assert.ok(CLIENT.includes('if (multiPage && cur === 1) return'), '还没放大时滚轮用来翻页更顺手')
   // 单图按倍率撑高，PDF 页面栈高度交给内容，否则每页会被按比例拉高、和自身宽高比打架
   assert.ok(CLIENT.includes("? { height: 'auto' }"))
@@ -300,5 +305,8 @@ test('D12 放大靠布局尺寸，不靠 CSS transform', () => {
   // v1.7.11：Office 取景链路已整体撤掉，缓存名回到「指纹 + 倍率标记」两段式。
   assert.ok(/PDF_SCALE_TAG \+ '\.json'/.test(PREVIEW_JS),
     '缓存文件名要真的用上这个标记')
-  assert.ok(PREVIEW_JS.includes('const suffix = office ?'), '取景档位也要进缓存名，避免 fit / full 串图')
+  // v1.8.0：Office 取景链路已整体撤掉（老板拍板不做首页缩略图），
+  // 只剩「抽文字」这一条，缓存放 <指纹>.office.txt，由 pruneCache 一并清理。
+  assert.ok(PREVIEW_JS.includes("key + '.office.txt'"),
+    'Office 文字预览缓存要按指纹落盘，不落在业务目录里')
 })

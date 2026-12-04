@@ -11910,7 +11910,18 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        */
       const drawingAnchorRef = React.useRef(null)
       const drawingBodyRef = React.useRef(null)
+      /**
+       * 滚轮监听挂在浮层根节点上，而不是只挂在正文容器上（2026-12-04 老板报「CAD 滚轮放大不起作用」）。
+       *
+       * 原来只监听 .dg-drawingBody：滚轮一旦落在标题栏、滚动条或提示条边缘就完全收不到。
+       * 改挂 .dg-drawingLayer 并用 capture 阶段，浮层里任何位置、任何子元素（含 <img>）滚轮都先到这里；
+       * handler 读 ref 拿最新状态，不把 drawingPreview 塞进依赖数组 —— 重绑时机一旦错过监听就没了。
+       */
+      const drawingLayerRef = React.useRef(null)
+      const drawingPreviewRef = React.useRef(null)
       const drawingDragRef = React.useRef(null)
+      // 滚轮 handler 读这份 ref（读不到渲染期闭包），避免把状态对象塞进监听依赖。
+      React.useEffect(() => { drawingPreviewRef.current = drawingPreview }, [drawingPreview])
       const resetDrawingView = React.useCallback(() => {
         drawingZoomRef.current = 1
         drawingAnchorRef.current = null
@@ -12081,21 +12092,31 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 一旦放大就交给缩放，因为这时要看的是细节，不是换页。
        */
       React.useEffect(() => {
-        const node = drawingBodyRef.current
-        if (node === null || drawingPreview === null || drawingPreview.status !== 'ready') return undefined
+        const layer = drawingLayerRef.current
+        if (layer === null) return undefined
         const onWheel = (event) => {
+          const preview = drawingPreviewRef.current
+          if (preview === null || preview.status !== 'ready') return
+          const body = drawingBodyRef.current
+          if (body === null) return
           const cur = drawingZoomRef.current
-          const multiPage = drawingPreview.mode === 'pdf' && (drawingPreview.urls || []).length > 1
+          // 多页 PDF 在 100% 时把滚轮让给浏览器：那会儿还没放大，翻页比缩放顺手。
+          const multiPage = preview.mode === 'pdf' && (preview.urls || []).length > 1
           if (multiPage && cur === 1) return
+          // 触控板横滚、行/页模式的滚轮可能 deltaY 为 0，退到 deltaX 再判方向。
+          const delta = event.deltaY !== 0 ? event.deltaY : event.deltaX
+          if (delta === 0) return
+          // 只在真正要缩放时才掐掉默认行为（否则连翻页都滚不动）
           event.preventDefault()
-          const factor = event.deltaY > 0 ? 1 / 1.18 : 1.18
-          const rect = node.getBoundingClientRect()
+          const factor = delta > 0 ? 1 / 1.18 : 1.18
+          const rect = body.getBoundingClientRect()
           // 传光标在容器内的位置，滚动量由 zoomDrawingTo 内部并进去
           zoomDrawingTo(cur * factor, event.clientX - rect.left, event.clientY - rect.top)
         }
-        node.addEventListener('wheel', onWheel, { passive: false })
-        return () => node.removeEventListener('wheel', onWheel)
-      }, [drawingPreview, zoomDrawingTo])
+        // capture：滚轮落在 <img>、滚动条或任何子元素上都先到这里；passive:false 才能 preventDefault。
+        layer.addEventListener('wheel', onWheel, { passive: false, capture: true })
+        return () => layer.removeEventListener('wheel', onWheel, { capture: true })
+      }, [zoomDrawingTo])
       const showPasteNotice = React.useCallback((kindOf, text, actions) => {
         setPasteNotice({
           kind: kindOf,
@@ -14925,6 +14946,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         : h('div', {
             className: 'dg-drawingLayer',
             key: 'drawingLayer',
+            ref: drawingLayerRef,
             'data-gallery-drawing': drawingPreview.status,
             onClick: (event) => { if (event.target === event.currentTarget) closeDrawingPreview() },
           }, [

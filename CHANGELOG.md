@@ -46,6 +46,26 @@
 实测：pptx 2686 字 / 14ms，docx 6000 字 / 1ms，195 MB 的 ppt 76ms；
 结果按「路径 + mtime + size」落 `~/.dsh/gallery-previews/<指纹>.office.txt`，二次 0ms。
 
+### 补丁：CAD 浮层滚轮放大不起作用（2026-12-04 晚）
+
+老板原话：「CAD 文件，点击放大查看，滚轮放大不起作用」。
+
+根因是监听的挂载点选错了范围：滚轮只挂在 `.dg-drawingBody`（放图的那块）上，
+滚轮一旦落在标题栏、滚动条边、右下角提示条上，事件根本不经过它；而且监听依赖整个
+`drawingPreview` 状态对象，状态一换就重绑，时机一错过监听就没了。
+
+改法：
+
+- 监听提到浮层根节点 `.dg-drawingLayer`，走 **capture 阶段** —— 浮层内任何位置、
+  任何子元素（含 `<img>`）的滚轮都先到这里，再判断要不要缩放；
+- handler 读 `drawingPreviewRef` 拿最新状态，依赖数组只剩稳定的 `zoomDrawingTo`，
+  不再随状态对象重绑；
+- 补 `deltaX` 兜底（触控板横滚、行 / 页模式的滚轮 `deltaY` 可能是 0），
+  并且只在真正要缩放时才 `preventDefault`，多页 PDF 在 100% 时照样能滚着翻页；
+- 缩放仍是「按倍率改布局尺寸」而不是 `transform: scale`，放到 20 倍线条依旧锐利。
+
+契约测试：`tests/drawing-wheel-zoom.test.mjs`（W1–W5）。
+
 ### 明确不做的：PPT 首页缩略图
 
 老板 2026-12-04 拍板：「不搞缩略图了，并不重要的功能……如果要大费周章的渲染成图片
