@@ -13523,14 +13523,35 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             : (typeof target?.absPath === 'string' && target.absPath !== ''
               ? target.absPath
               : buildAbsPath(data === null ? '' : data.root, String(target?.relPath ?? '')))
-          if (openDrawingPreview(abs, target)) return
-          const address = sessionFileAddressOf(sessionId, abs)
+          // 2026-12-04 老板拍板：不同文件查看方式不同 ——
+          // 宿主原生右侧栏能预览的（md / pdf / 文本 / office / excel / 图片…），
+          // 一律调宿主右侧栏的 documentpreview 打开（有正规的 markdown 渲染、翻页缩放）；
+          // 宿主打不开的（dxf / dwg 图纸等宿主没有渲染器的）才走插件自己的浮层。
+          // 「能不能开」用宿主的渲染器注册表按扩展名判定，不自己维护扩展名清单。
+          const fileName = abs.split(/[\\/]/).pop() ?? ''
+          let nativePreview = false
           try {
-            ctxRef.current.sidebarRight.openResource(address, { kind: 'text' })
+            const registry = ctxRef.current?.documentPreviews
+            nativePreview = typeof registry?.candidates === 'function'
+              && registry.candidates(fileName).length > 0
           } catch (error) {
-            console.error('dsh-gallery: 侧栏预览失败', error, address)
-            void copyText(abs)
+            console.warn('dsh-gallery: 宿主渲染器注册表不可用，按打不开处理', error)
           }
+          if (nativePreview) {
+            // 地址用「文件归属会话」的 id：对话即根，宿主按该会话的工作目录解析并限权，
+            // 全局视图里点历史对话的文件才能读对。不带 kind，让宿主按扩展名挑
+            // 最佳渲染器（md → markdown 渲染而不是纯文本）。
+            const ownerSid = String(target?.sessionId ?? '') !== '' ? String(target.sessionId) : sessionId
+            const address = sessionFileAddressOf(ownerSid, abs)
+            try {
+              ctxRef.current.sidebarRight.openResource(address)
+              return
+            } catch (error) {
+              console.error('dsh-gallery: 侧栏预览失败，回退插件浮层', error, address)
+            }
+          }
+          if (openDrawingPreview(abs, target)) return
+          void copyText(abs)
         },
       })
 
