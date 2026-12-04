@@ -188,48 +188,6 @@ function normalizeAnnotation(a) {
 }
 
 /**
- * 文档浮层的批注坐标换算（v1.7.10）。
- *
- * 为什么需要：Office 预览有两档取景（fit 重点 / full 完整），
- * 同一页在两档里显示的是**不同的裁剪区域**。批注若按「当前显示图的归一化坐标」
- * 存，切档位后框就飘了 —— 看着像乱标。
- *
- * 契约：批注一律存**整页坐标**（相对整页归一化 0–1），显示时再按当前档位的
- * 裁剪框换算回显示坐标。这样 fit → full 切换，框仍落在同一处文档内容上。
- *
- * crops 由 host 侧随预览一起返回：每页 [x, y, w, h]（相对整页归一化）。
- * 真 PDF 不裁剪，crop 恒为 [0,0,1,1]，换算退化成恒等变换。
- */
-
-/** 取某页的裁剪框；没有就当整页（恒等）。 */
-function docCropOf(crops, pageIndex) {
-  const c = Array.isArray(crops) ? crops[pageIndex] : null
-  if (!Array.isArray(c) || c.length < 4) return [0, 0, 1, 1]
-  const w = Number(c[2])
-  const h = Number(c[3])
-  if (!(w > 0) || !(h > 0)) return [0, 0, 1, 1]
-  return [Number(c[0]) || 0, Number(c[1]) || 0, w, h]
-}
-
-/** 整页坐标 → 当前显示图的归一化坐标。 */
-function docPageToView(crop, x, y) {
-  const cx = Number(crop?.[0]) || 0
-  const cy = Number(crop?.[1]) || 0
-  const cw = Number(crop?.[2]) || 1
-  const ch = Number(crop?.[3]) || 1
-  return { x: (x - cx) / cw, y: (y - cy) / ch }
-}
-
-/** 当前显示图的归一化坐标 → 整页坐标（画框时用）。 */
-function docViewToPage(crop, x, y) {
-  const cx = Number(crop?.[0]) || 0
-  const cy = Number(crop?.[1]) || 0
-  const cw = Number(crop?.[2]) || 1
-  const ch = Number(crop?.[3]) || 1
-  return { x: cx + x * cw, y: cy + y * ch }
-}
-
-/**
  * 批注层几何（v0.14.4）：SVG 与 <img> 共用同一布局盒、同一组 translate/scale。
  * 图片按 object-fit:contain 居中后，实际显示盒往往小于预览容器；旧版 SVG 覆盖整个
  * 容器且不带变换，1:1 就可能错位，放大后更彻底脱框。抽成纯函数便于离线钉死契约。
@@ -1039,10 +997,6 @@ async function encodeMaskPngBytes(imageData, width, height) {
       docAnnotCancel: '取消',
       docAnnotEmpty: '框选区域太小了',
       docAnnotSaved: '已记下 {n} 处标记',
-      docViewFull: '查看完整内容',
-      docViewFit: '回到重点',
-      docViewFullHint: 'Excel 按内容渲染全 · Word 按页面渲染',
-      docViewFitHint: '只显示左上角重点区域，文字更清楚',
       textPreviewFailed: '无法读取这个文件的内容',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
@@ -1605,10 +1559,6 @@ async function encodeMaskPngBytes(imageData, width, height) {
       docAnnotCancel: 'Cancel',
       docAnnotEmpty: 'Region too small',
       docAnnotSaved: 'Marked {n} region(s)',
-      docViewFull: 'View full content',
-      docViewFit: 'Back to highlights',
-      docViewFullHint: 'Excel renders by content · Word renders by page',
-      docViewFitHint: 'Shows only the top-left highlights, text stays readable',
       textPreviewFailed: 'Unable to read this file',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
@@ -7364,6 +7314,8 @@ ${absPath}
       // v1.7.9：office / excel 也算文档卡 —— 原来只认 dxf/dwg/pdf，
       // xlsx / docx 被当图片卡走 <img> 取图（必然失败，卡片空白），
       // 点击又落到图片查看器，预览内容永远出不来。
+      // v1.7.11（老板拍板）：Word/Excel 预览退回宿主原生，卡片侧仍按文档卡处理 ——
+      // 卡片只显示类型占位，点击由 onPreviewDoc 走宿主原生预览（直指源文件、实时刷新）。
       const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || cardExt === '.pdf' || DG_OFFICE_EXTS.has(cardExt)
       const isTextCard = DG_TEXT_PREVIEW_EXTS.has(cardExt)
       // 2026-12-03：只有非图片卡才给名称加淡底标签。
@@ -11956,28 +11908,20 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const rawExt = String(item?.extension ?? '').toLowerCase()
         const ext = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
         const isTextFile = DG_TEXT_PREVIEW_EXTS.has(ext)
-        const isOfficeFile = DG_OFFICE_EXTS.has(ext)
-        if (!isTextFile && !isOfficeFile && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
+        // v1.7.11（老板拍板）：Word/Excel 不再走插件浮层 —— 退回宿主原生预览，
+        // 直指源文件、源文件改动实时刷新。这里只留 PDF / 图纸 / 文本。
+        if (!isTextFile && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
         const title = String(item?.name ?? '')
-        // office 走 pdf 模式：host 侧已把文档转成 PDF 并渲成每页 PNG，
-        // 前端拿到的就是 pdf 形态（pages[]），与 PDF 预览完全同路。
-        const mode = (ext === '.pdf' || isOfficeFile) ? 'pdf' : (isTextFile ? 'text' : 'svg')
+        // PDF 走 pdf 模式：host 侧已把 PDF 渲成每页 PNG，前端拿到的就是 pdf 形态（pages[]）。
+        const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : 'svg')
         const releaseUrls = () => {
           for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
           drawingUrlRef.current = []
         }
-        const showUrls = (urls, total, extra) => {
+        const showUrls = (urls, total) => {
           releaseUrls()
           drawingUrlRef.current = urls
-          setDrawingPreview({
-            title,
-            mode,
-            status: 'ready',
-            urls,
-            total: Math.max(total, urls.length),
-            message: '',
-            ...(extra ?? {}),
-          })
+          setDrawingPreview({ title, mode, status: 'ready', urls, total: Math.max(total, urls.length), message: '' })
         }
         const pngUrlOf = (b64) => {
           const bin = atob(String(b64 ?? ''))
@@ -12002,10 +11946,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               setDrawingPreview({ title, mode, status: 'ready', text: String(text), urls: [], total: 1, message: '' })
               return
             }
-            // v1.7.10：Office 文档默认走 fit 档（按内容多少自动取景，字看得清）；
-            // 真 PDF 整页渲染才符合阅读习惯，所以不传 mode。
-            const wantMode = isOfficeFile ? 'fit' : ''
-            const r = await callHost('preview', { path: item.relPath, ...(wantMode !== '' ? { mode: wantMode } : {}) })
+            const r = await callHost('preview', { path: item.relPath })
             if (r?.ok !== true) {
               setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
               return
@@ -12016,12 +11957,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 setDrawingPreview({ title, mode, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
                 return
               }
-              showUrls(urls, Number(r.total) || urls.length, {
-                relPath: String(item?.relPath ?? ''),
-                crops: Array.isArray(r.crops) ? r.crops : null,
-                office: String(r.office ?? ''),
-                fitMode: String(r.mode ?? 'full') === 'fit',
-              })
+              showUrls(urls, Number(r.total) || urls.length)
               return
             }
             showUrls([URL.createObjectURL(new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' }))], 1)
@@ -12031,90 +11967,6 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         })()
         return true
       }, [t, resetDrawingView])
-
-      /**
-       * v1.7.10：切到「完整内容」视图。
-       *
-       * fit 档（默认）：按内容多少自动取景 —— 稀疏裁内容区，密集裁左上角
-       * （Excel 含标头的几行几列 / Word 左上角 1/8 页面），文字能看清。
-       * full 档：Excel 按内容渲染全（整张表铺开），Word 按页面渲染（整页版式）。
-       *
-       * 两档是两张不同的图（host 侧分别渲染、各自缓存），所以要重新取。
-       */
-      const showFullDoc = React.useCallback(async () => {
-        const cur = drawingPreview
-        if (cur === null || cur.mode !== 'pdf' || cur.status !== 'ready') return
-        const relPath = String(cur.relPath ?? '')
-        if (relPath === '') return
-        setDrawingPreview({ ...cur, status: 'loading', message: '' })
-        try {
-          const r = await callHost('preview', { path: relPath, mode: 'full' })
-          if (r?.ok !== true || !Array.isArray(r.pages) || r.pages.length === 0) {
-            setDrawingPreview({ ...cur, status: 'ready' })
-            setDocAnnotNotice(t('drawingPreviewFailed'))
-            return
-          }
-          const pngUrlOf = (b64) => {
-            const bin = atob(String(b64 ?? ''))
-            const bytes = new Uint8Array(bin.length)
-            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
-            return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
-          }
-          const urls = r.pages.map((p) => pngUrlOf(p?.data))
-          for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
-          drawingUrlRef.current = urls
-          setDrawingPreview({
-            ...cur,
-            status: 'ready',
-            urls,
-            total: Math.max(Number(r.total) || 0, urls.length),
-            crops: Array.isArray(r.crops) ? r.crops : null,
-            fitMode: false,
-          })
-          resetDrawingView()
-        } catch (error) {
-          setDrawingPreview({ ...cur, status: 'ready' })
-          setDocAnnotNotice(t('drawingPreviewFailed'))
-        }
-      }, [drawingPreview, t, resetDrawingView])
-
-      /** 从完整视图切回「重点」视图（fit 档）。 */
-      const showFitDoc = React.useCallback(async () => {
-        const cur = drawingPreview
-        if (cur === null || cur.mode !== 'pdf' || cur.status !== 'ready') return
-        const relPath = String(cur.relPath ?? '')
-        if (relPath === '') return
-        setDrawingPreview({ ...cur, status: 'loading', message: '' })
-        try {
-          const r = await callHost('preview', { path: relPath, mode: 'fit' })
-          if (r?.ok !== true || !Array.isArray(r.pages) || r.pages.length === 0) {
-            setDrawingPreview({ ...cur, status: 'ready' })
-            setDocAnnotNotice(t('drawingPreviewFailed'))
-            return
-          }
-          const pngUrlOf = (b64) => {
-            const bin = atob(String(b64 ?? ''))
-            const bytes = new Uint8Array(bin.length)
-            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
-            return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
-          }
-          const urls = r.pages.map((p) => pngUrlOf(p?.data))
-          for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
-          drawingUrlRef.current = urls
-          setDrawingPreview({
-            ...cur,
-            status: 'ready',
-            urls,
-            total: Math.max(Number(r.total) || 0, urls.length),
-            crops: Array.isArray(r.crops) ? r.crops : null,
-            fitMode: true,
-          })
-          resetDrawingView()
-        } catch (error) {
-          setDrawingPreview({ ...cur, status: 'ready' })
-          setDocAnnotNotice(t('drawingPreviewFailed'))
-        }
-      }, [drawingPreview, t, resetDrawingView])
       /**
        * 图纸浮层的滚轮缩放（2026-12-03）。
        *
@@ -12282,11 +12134,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         event.stopPropagation()
         event.preventDefault()
         try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
-        // v1.7.10：显示坐标 → 整页坐标（存整页坐标，切档位不跑偏）
-        const crop = docCropOf(drawingPreview.crops, pageIndex)
-        const start = docViewToPage(crop,
-          clamp01((event.clientX - box.left) / box.width),
-          clamp01((event.clientY - box.top) / box.height))
+        const start = {
+          x: clamp01((event.clientX - box.left) / box.width),
+          y: clamp01((event.clientY - box.top) / box.height),
+        }
         docAnnotDragRef.current = { pageIndex, start, pointerId: event.pointerId }
         setDocAnnotDraft({ pageIndex, x: start.x, y: start.y, w: 0, h: 0 })
       }, [docAnnotMode, drawingPreview, docAnnotPages])
@@ -12298,10 +12149,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const box = pageEl.getBoundingClientRect()
         if (box.width <= 0 || box.height <= 0) return
         event.stopPropagation()
-        const crop = docCropOf(drawingPreview?.crops, drag.pageIndex)
-        const p = docViewToPage(crop,
-          clamp01((event.clientX - box.left) / box.width),
-          clamp01((event.clientY - box.top) / box.height))
+        const p = {
+          x: clamp01((event.clientX - box.left) / box.width),
+          y: clamp01((event.clientY - box.top) / box.height),
+        }
         setDocAnnotDraft({
           pageIndex: drag.pageIndex,
           x: Math.min(drag.start.x, p.x),
@@ -12309,7 +12160,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           w: Math.abs(p.x - drag.start.x),
           h: Math.abs(p.y - drag.start.y),
         })
-      }, [docAnnotPages, drawingPreview])
+      }, [docAnnotPages])
       const onDocAnnotPointerUp = React.useCallback((event) => {
         const drag = docAnnotDragRef.current
         if (drag === null) return
@@ -13974,14 +13825,23 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             void doOpenExternal(target)
             return
           }
-          // v1.7.9：PDF 与 Office/Excel 走插件浮层 —— 浮层里有滚轮缩放（不用按 Ctrl）、
-          // 拖动平移、矩形框选批注，和图片查看器一致；宿主原生那边只有 Ctrl+滚轮缩放、
-          // 没有拖动也没有批注。host 侧已能把 office 转成 PDF 页面图。
-          if (ext === 'pdf' || DG_OFFICE_EXTS.has('.' + ext)) {
+          // v1.7.11（老板拍板，2026-12-04）：只给 PDF 加拖动放大，Word/Excel 不加。
+          //
+          // 之前 v1.7.9 把 Office/Excel 也劫持到插件浮层，代价是丢掉了宿主原生预览
+          // 最要紧的能力：原生那边 openResource(address) 直接指向源文件，宿主带着
+          // revision/reload 机制盯着文件，源文件一改预览就跟着刷新；而插件浮层是
+          // 「源文件 → PDF → PNG 静态快照」，源文件改了画面是死的，实时互动没了。
+          //
+          // 所以现在：PDF 保留插件浮层（拖动平移 + 矩形框选批注），Word/Excel 退回
+          // 宿主原生右侧栏，回归 1.7.8 的行为。
+          if (ext === 'pdf') {
             if (openDrawingPreview(abs, target)) return
             void copyText(abs)
             return
           }
+          // Word/Excel 不再进上面的浮层分支，继续往下走宿主原生判定：
+          // 宿主 documentPreviews 注册表认领 doc/docx/xls/xlsx/ppt/pptx，
+          // matched 为真 → openResource 直指源文件，保留实时刷新。
           // 宿主 documentpreview 明确打不开的二进制/媒体（与 app.asar 的
           // UNVIEWABLE_BINARY_EXTENSIONS 对齐，宿主此时不会加 text 兜底）。
           const UNVIEWABLE_EXTS = new Set([
@@ -14958,24 +14818,6 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       },
                     }, docAnnotMode ? t('docAnnotModeOn') : t('docAnnotMode'))
                   : null,
-                // v1.7.10：Office 文档在「重点」与「完整」两档之间切换。
-                // 重点档按内容自动取景（字清楚），完整档 Excel 按内容渲染全、
-                // Word 按页面渲染。真 PDF 不需要这档切换（本来就是整页）。
-                drawingPreview.mode === 'pdf' && String(drawingPreview.office ?? '') !== ''
-                  ? h('button', {
-                      type: 'button',
-                      className: 'dg-btn',
-                      key: 'viewmode',
-                      title: drawingPreview.fitMode === true ? t('docViewFullHint') : t('docViewFitHint'),
-                      'aria-label': drawingPreview.fitMode === true ? t('docViewFull') : t('docViewFit'),
-                      'data-gallery-doc-view': drawingPreview.fitMode === true ? 'fit' : 'full',
-                      disabled: drawingPreview.status === 'loading',
-                      onClick: () => {
-                        if (drawingPreview.fitMode === true) void showFullDoc()
-                        else void showFitDoc()
-                      },
-                    }, drawingPreview.fitMode === true ? t('docViewFull') : t('docViewFit'))
-                  : null,
                 drawingPreview.status === 'loading'
                   ? h('span', { className: 'dg-drawingState', key: 'state' },
                       t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading'))
@@ -15051,51 +14893,46 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                           ? h('div', { className: 'dg-drawingPages', key: 'pages' },
                               (drawingPreview.urls || []).map((url, index) => {
                                 // 每页：图片 + 叠在上面的批注框（页内归一化坐标）
-                                // v1.7.10：批注存的是整页坐标，这里按当前档位的裁剪框换算成显示坐标。
-                                const pageCrop = docCropOf(drawingPreview.crops, index)
                                 const pageAnnots = docAnnots.filter((a) => Number(a.page ?? 0) === index)
                                 const draft = docAnnotDraft !== null && docAnnotDraft.pageIndex === index ? docAnnotDraft : null
                                 const editing = docAnnotEditing !== null && docAnnotEditing.pageIndex === index ? docAnnotEditing : null
                                 const boxes = []
                                 pageAnnots.forEach((a, ai) => {
-                                  const view = docPageToView(pageCrop, a.x, a.y)
                                   boxes.push(h('div', {
                                     className: 'dg-docAnnotBox dg-docAnnotBox--saved',
                                     key: 'annot-' + a.id,
                                     'data-gallery-annot': '1',
                                     style: {
-                                      left: (view.x * 100) + '%',
-                                      top: (view.y * 100) + '%',
-                                      width: (a.w * pageCrop[2] * 100) + '%',
-                                      height: (a.h * pageCrop[3] * 100) + '%',
+                                      left: (a.x * 100) + '%',
+                                      top: (a.y * 100) + '%',
+                                      width: (a.w * 100) + '%',
+                                      height: (a.h * 100) + '%',
                                     },
                                   }, a.note !== ''
                                     ? h('span', { className: 'dg-docAnnotTag', key: 'tag' }, a.note)
                                     : null))
                                 })
                                 if (draft !== null) {
-                                  const draftView = docPageToView(pageCrop, draft.x, draft.y)
                                   boxes.push(h('div', {
                                     className: 'dg-docAnnotBox dg-docAnnotBox--draft',
                                     key: 'annot-draft',
                                     'data-gallery-annot-draft': '1',
                                     style: {
-                                      left: (draftView.x * 100) + '%',
-                                      top: (draftView.y * 100) + '%',
-                                      width: (draft.w * pageCrop[2] * 100) + '%',
-                                      height: (draft.h * pageCrop[3] * 100) + '%',
+                                      left: (draft.x * 100) + '%',
+                                      top: (draft.y * 100) + '%',
+                                      width: (draft.w * 100) + '%',
+                                      height: (draft.h * 100) + '%',
                                     },
                                   }))
                                 }
                                 if (editing !== null) {
-                                  const editView = docPageToView(pageCrop, editing.x, editing.y)
                                   boxes.push(h('div', {
                                     className: 'dg-docAnnotEditor',
                                     key: 'annot-editor',
                                     'data-gallery-annot-editor': '1',
                                     style: {
-                                      left: Math.min(72, (editView.x * 100)) + '%',
-                                      top: Math.min(88, ((editView.y + editing.h * pageCrop[3]) * 100)) + '%',
+                                      left: Math.min(72, (editing.x * 100)) + '%',
+                                      top: Math.min(88, ((editing.y + editing.h) * 100)) + '%',
                                     },
                                     onPointerDown: (e) => { e.stopPropagation() },
                                   }, [

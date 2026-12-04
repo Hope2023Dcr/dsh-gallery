@@ -47,8 +47,12 @@ test('P4 宿主 preview 只能读 root 内 / 交付白名单里的路径', () =>
 })
 
 test('P5 前端文件卡：先试图纸预览，不是直接开侧栏', () => {
-  const hits = CLIENT.match(/if \(openDrawingPreview\(abs, item\)\) return/g) || []
-  assert.equal(hits.length, 2, '分组视图与当前对话视图两处文件卡都要接上')
+  // v1.7.9 起 onPreviewDoc 统一成 (target, absHint) 签名，内部按扩展名分流：
+  //   PDF → 插件浮层（拖动放大 + 框选批注）；dxf/dwg → 本机 AutoCAD 外开；
+  //   Word/Excel → 宿主原生（v1.7.11 回退，直指源文件、实时刷新）。
+  // 这里只锁「图纸与 PDF 仍走 openDrawingPreview」这条契约。
+  const hits = CLIENT.match(/openDrawingPreview\(abs, target\)/g) || []
+  assert.ok(hits.length >= 2, 'PDF 浮层与原生回退兜底都要接上 openDrawingPreview')
   assert.ok(CLIENT.includes("callHost('preview', { path: item.relPath })"), '预览请求要带 relPath，交给宿主解析')
   assert.ok(CLIENT.includes("new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' })"), '用 Blob 装 SVG，避免超长 data URL')
   assert.ok(CLIENT.includes('URL.revokeObjectURL'), '关闭浮层必须释放 Blob URL')

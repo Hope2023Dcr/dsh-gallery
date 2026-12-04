@@ -130,10 +130,15 @@ test('D5 图纸 / PDF 卡不再让 <img> 去 fetchRaw', () => {
 })
 
 test('D6 三处卡片都接了 onPreviewDoc（分组 / 本次产出 / 引用资料）', () => {
-  const hits = CLIENT.match(/onPreviewDoc: \(target\) => \{ openDrawingPreview\(target\?\.absPath \?\? '', target\) \}/g) || []
-  assert.equal(hits.length, 3, '少一处就会出现「某些视图点图纸没反应」')
-  assert.ok(CLIENT.includes("if ((isDocCard || isTextCard) && typeof onPreviewDoc === 'function') { onPreviewDoc(item); return }"),
-    '点击必须优先走文档预览（含文本卡）')
+  // v1.7.9 起 onPreviewDoc 签名统一为 (target, absHint)，不再直接调 openDrawingPreview；
+  // 分流在 onPreviewDoc 内部按扩展名做：PDF → 浮层、dxf/dwg → 外开、其余 → 宿主原生。
+  // 这里锁「卡片点击都接上 onPreviewDoc」这条契约。
+  const hits = CLIENT.match(/onPreviewDoc: \(target, absHint\) => \{/g) || []
+  assert.ok(hits.length >= 2, '至少两处视图用统一签名 (target, absHint) 接上 onPreviewDoc')
+  const all = CLIENT.match(/onPreviewDoc: \(target/g) || []
+  assert.ok(all.length >= 3, '分组 / 本次产出 / 引用资料三处都要接上 onPreviewDoc（当前 ' + all.length + ' 处）')
+  assert.ok(CLIENT.includes("if ((!isImageCard || isDocCard || isTextCard) && typeof onPreviewDoc === 'function') {"),
+    '点击必须优先走文档预览（非图片卡，或图片卡里属文档/文本的）')
 })
 
 /* ===== 2026-12-03 追加：图纸 / PDF 浮层的滚轮缩放 =====
@@ -290,10 +295,8 @@ test('D12 放大靠布局尺寸，不靠 CSS transform', () => {
   assert.ok(scale >= 4, `PDF 渲染倍率 ${scale} 太低，放大就是马赛克`)
   const PREVIEW_JS = fs.readFileSync(path.join(ROOT, 'host', 'preview.js'), 'utf8')
   assert.ok(PREVIEW_JS.includes('PDF_SCALE_TAG'), '缓存名要带倍率标记，调了倍率老缓存才会失效')
-  // v1.7.10：缓存名除了倍率标记，还带取景档位（fit / full 是两张不同的图，
-  // 不能共用同一份缓存）。所以这里不再断言固定的拼接串，只锁「倍率标记真的进了文件名」。
-  assert.ok(/PDF_SCALE_TAG \+ suffix \+ '\.json'/.test(PREVIEW_JS) ||
-    /PDF_SCALE_TAG \+ '\.json'/.test(PREVIEW_JS),
-  '缓存文件名要真的用上这个标记')
+  // v1.7.11：Office 取景链路已整体撤掉，缓存名回到「指纹 + 倍率标记」两段式。
+  assert.ok(/PDF_SCALE_TAG \+ '\.json'/.test(PREVIEW_JS),
+    '缓存文件名要真的用上这个标记')
   assert.ok(PREVIEW_JS.includes('const suffix = office ?'), '取景档位也要进缓存名，避免 fit / full 串图')
 })
