@@ -2361,12 +2361,15 @@ export function registerOpsRoute(ctx, config) {
 
               if (process.platform === 'win32') {
                 if (mode === 'play') {
-                  // 直接 spawn 文件本身，由 shell 按文件关联打开 —— 不经 cmd start。
-                  // detached:true 让宿主不等待；shell 会交给关联程序。
-                  via = 'win32-file-association'
-                  command = absolute
-                  // 同样不要 windowsHide（否则播放器窗口也可能不显示）
-                  child = spawn(absolute, [], {
+                  // v1.7.7：直接 spawn(文件) 在 Windows 上不走文件关联 ——
+                  // dwg / dxf 这类非可执行文件会报 spawn EFTYPE（老板实测）。
+                  // 改用 explorer.exe 打开：与下面 /select 分支同一条已验证通道，
+                  // 由 explorer 按系统关联把文件交给 AutoCAD / 播放器 / 记事本。
+                  // **路径不加引号**，交给 Node 的 spawn 自动 quoting（历史 cmd start 坑）。
+                  via = 'win32-explorer-open'
+                  command = `explorer.exe ${absolute}`
+                  // 不要 windowsHide：实测它会抑制 explorer 窗口显示。
+                  child = spawn('explorer.exe', [absolute], {
                     detached: true, stdio: 'ignore',
                   })
                 } else {

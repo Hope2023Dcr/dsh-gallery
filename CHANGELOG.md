@@ -4,6 +4,27 @@
 > `1.6.9`（2026-12-02）备料完成但**从未发布**，内容已全部并入 `1.7.0`，不再单独发版。
 > npm 上的上一个公开版本是 **`1.6.8`**；本版 **`1.7.0`** 是它的直连增量。本文件保留 1.6.6 及更早条目以便对照。
 
+## v1.7.7 · 修 reveal play 的 spawn EFTYPE（2026-12-04）
+
+> 本次改了 host/http.js，**需彻底退出 DSH（含托盘）重开**，Ctrl+R 不够。
+
+老板实测 1.7.6：点 dwg 报「打开失败：HTTP 500: spawn EFTYPE」。
+
+- **根因**：host 的 `reveal mode=play` 分支直接 `spawn(absolute, [])` —— Windows 上
+  spawn 一个非可执行文件（dwg / dxf）不走文件关联，Node 直接抛 EFTYPE（Exec format error）。
+  这条通道原本是给媒体外开用的，图纸是第一次真正踩到。
+- **修法**：Windows 的 play 分支改 `spawn('explorer.exe', [absolute])`，
+  与已验证可用的 `/select` 分支同款 —— 由 explorer 按系统关联把文件交给 AutoCAD。
+  路径不加引号，交给 Node 的 spawn 自动 quoting（避开历史 cmd start 双引号坑）。
+- macOS / Linux 分支不动（open / xdg-open 本就是可执行文件）。
+
+验证：8 项逻辑断言（EFTYPE 根因消除 + 其他平台未受影响）全过、578 项测试 0 败、
+两份 http.js SHA1 一致。
+
+⚠️ 本沙箱环境拦截了所有外部 GUI 启动（explorer / shell / cmd start 均 exit 1、无新进程），
+无法在本地证明「AutoCAD 真的弹出」；但「不再 spawn 非可执行文件」已静态确认。
+请老板在真宿主实测点 dwg：若仍不弹，下一步兜底是直接调 acad.exe（本机路径已确认）。
+
 ## v1.7.6 · DWG/DXF 取消 SVG 浮层，交本机 AutoCAD 打开（2026-12-04）
 
 > 前端改动，Ctrl+R 即可生效。
