@@ -313,7 +313,7 @@ function deliveryRelToAbs(rel) {
 }
 
 /**
- * 统一解析「资产台给的路径」（v1.8.0）。
+ * 统一解析「资产台给的路径」（v1.7.1）。
  *
  * 卡片现在会带上 absPath：全局视图里同名的两份文件（不同目录）只靠 relPath
  * 分不开，而且虚拟根 / 交付项的 relPath 是编码形态。reveal 与 preview 都走这里，
@@ -1639,7 +1639,7 @@ export function registerOpsRoute(ctx, config) {
 
 
 
-          // 图纸预览：DXF / DWG → SVG；PDF → 每页 PNG；Office → 纯文本（v1.8.0）。
+          // 图纸预览：DXF / DWG → SVG；PDF → 每页 PNG；Office → 纯文本（v1.7.1）。
           // 只允许资产台登记过的路径：根内走统一解析，根外只认交付白名单。
           if (op === 'preview') {
             const previewPath = String(body?.path ?? '')
@@ -1648,7 +1648,7 @@ export function registerOpsRoute(ctx, config) {
             if (previewAbs === '') {
               return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
             }
-            // v1.8.0：Office 走专用分支 —— 只返回一段纯文字（kind='text'），
+            // v1.7.1：Office 走专用分支 —— 只返回一段纯文字（kind='text'），
             // 与 md / txt 的缩略同一套呈现。不渲染首页图：那要调本机 PowerPoint
             // COM 起进程导出，成本远大于收益（老板已明确不要缩略图）。
             // 点开仍由前端交宿主右侧栏（源文件改动实时刷新）。缓存与图纸同一个目录。
@@ -2388,7 +2388,7 @@ export function registerOpsRoute(ctx, config) {
 
             // 定位文件不该受大小限制 —— 只校验存在 + 是否文件 + 路径越界。
             // 传 Infinity 让 resolveAssetPath 的 size 检查失效（它只跳过 size > cap 的项）。
-            // v1.8.0：三种路径形态（相对根 / @@delivery@@ / 裸绝对路径）统一解析，
+            // v1.7.1：三种路径形态（相对根 / @@delivery@@ / 裸绝对路径）统一解析，
             // 卡片带 absPath 后不再靠 front-end 拼相对路径。
             const rawPath = String(body?.path ?? '')
             const found = await resolveAssetPath(rawPath, resolved, Number.MAX_SAFE_INTEGER)
@@ -2406,7 +2406,7 @@ export function registerOpsRoute(ctx, config) {
               let via
               let command
               /**
-               * v1.8.0：Windows 上必须**自己控制引号位置**，不能让 Node 代劳。
+               * v1.7.1：Windows 上必须**自己控制引号位置**，不能让 Node 代劳。
                *
                * 真实现场（老板实测）：PPT 的「打开所在位置」跳到了「此电脑 → 文档」。
                * 原因是 Node 的 spawn 发现参数里有空格，会把**整个参数**包一层引号：

@@ -68,7 +68,7 @@ const DG_FTYPE_BY_EXT = new Map([
   ['.txt', 'text'], ['.rtf', 'text'],
   ['.scr', 'text'], ['.lsp', 'text'], ['.bas', 'text'],
   ['.csv', 'sheet'], ['.tsv', 'sheet'], ['.xls', 'sheet'], ['.xlsx', 'sheet'],
-  // v1.8.0：PPT 从「文档蓝」里拆出来单独一色（橙）——老板第三轮反馈
+  // v1.7.1：PPT 从「文档蓝」里拆出来单独一色（橙）——老板第三轮反馈
   // 「不同类型文件名称分色没有很好的分开」，Word / Excel / PPT 三种最常用的
   // 办公格式必须一眼分得清，挤在同一个蓝里等于没分。
   ['.ppt', 'ppt'], ['.pptx', 'ppt'], ['.pps', 'ppt'], ['.ppsx', 'ppt'],
@@ -1238,7 +1238,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       ctxOpenInCad: '用 AutoCAD 打开',
       cadOpenOk: '已交给 AutoCAD 打开',
       cadOpenFailed: '打开失败：{message}',
-      // v1.8.0：所有文件都能交给系统默认程序（PPT → PowerPoint/WPS、PSD → PS…）
+      // v1.7.1：所有文件都能交给系统默认程序（PPT → PowerPoint/WPS、PSD → PS…）
       ctxOpenWithApp: '用本机程序打开',
       openWithAppOk: '已交给本机程序打开',
       openWithAppFailed: '打开失败：{message}',
@@ -3123,7 +3123,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
   padding: 10px 12px; width: 100%; height: 100%; box-sizing: border-box; overflow: hidden;
   font-size: 11px; line-height: 1.55; text-align: left; white-space: pre-wrap; word-break: break-all;
   font-family: ui-monospace, Consolas, 'Microsoft YaHei', monospace;
-  /* v1.8.0：xlsx 用制表符对齐列，默认 tab-size 8 会把表格撑得太散 */
+  /* v1.7.1：xlsx 用制表符对齐列，默认 tab-size 8 会把表格撑得太散 */
   tab-size: 4;
   color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2);
 }
@@ -3147,12 +3147,12 @@ async function encodeMaskPngBytes(imageData, width, height) {
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.5;
-  /* v1.8.0（老板第三轮）：文字本身直接染格式色，不再靠「淡底 + 黑字」暗示类型。
+  /* v1.7.1（老板第三轮）：文字本身直接染格式色，不再靠「淡底 + 黑字」暗示类型。
      88% 格式色 + 12% 正文色 —— 既保留格式色的辨识度，又不至于在深色主题下发飘。 */
   color: color-mix(in srgb, var(--dg-ftype, #64748b) 88%, var(--dsw-alias-label-primary, currentColor));
 }
 /* 格式配色：只改 --dg-ftype 一个变量，底色/文字自动跟着走。
-   v1.8.0 重配：九个色相拉开（蓝 / 绿 / 橙 / 红 / 青 / 紫 / 玫红 / 金 / 灰），
+   v1.7.1 重配：九个色相拉开（蓝 / 绿 / 橙 / 红 / 青 / 紫 / 玫红 / 金 / 灰），
    原来 doc 与 sheet 都偏冷、drawing 与 text 同为橙，扫一眼分不出来。 */
 .dg-name--file[data-gallery-ftype="doc"]     { --dg-ftype: #2563eb; }
 .dg-name--file[data-gallery-ftype="text"]    { --dg-ftype: #0891b2; }
@@ -3184,7 +3184,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-thumb--file { aspect-ratio: 4 / 3; }
 .dg-card[data-gallery-filecard="1"] { cursor: pointer; }
 /* 2026-12-04 老板反馈：文件名只有小段淡底，色块面积太小不易识别。
-   v1.8.0 再加强：整行铺格式色淡底 + **左侧 3px 实色竖条**。
+   v1.7.1 再加强：整行铺格式色淡底 + **左侧 3px 实色竖条**。
    竖条是关键 —— 卡片缩略到 200px 宽时，底色差异已经很难分辨，
    但左侧一条纯色边在余光里就能扫出来，一列卡片下去颜色一目了然。 */
 .dg-nameRow {
@@ -3206,7 +3206,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
   letter-spacing: .04em;
   line-height: 1.5;
   font-family: ui-monospace, Consolas, 'Microsoft YaHei', monospace;
-  /* v1.8.0：徽标改成「实色底 + 白字」。原来是 10% 淡底 + 58% 淡字，
+  /* v1.7.1：徽标改成「实色底 + 白字」。原来是 10% 淡底 + 58% 淡字，
      和名称行底色几乎同色，等于两个灰块叠在一起。 */
   color: #fff;
   background: var(--dg-ftype, #64748b);
@@ -7354,7 +7354,7 @@ ${absPath}
       // 2026-12-03：图纸 / PDF 不是图片，不能让 <img> 去 fetchRaw —— 那段必然失败，
       // 卡片会空白重试三次（老板截图里 dwg 卡片就是空的）。改成类型占位，点击走文档预览。
       const rawExt = String(item?.extension ?? '').toLowerCase()
-      // v1.8.0：预览 / 定位一律优先用绝对路径。虚拟根（@@delivery@@）与全局视图里
+      // v1.7.1：预览 / 定位一律优先用绝对路径。虚拟根（@@delivery@@）与全局视图里
       // 同名的两份文件，只靠 relPath 拼出来的路径会指错地方（PPT「打开位置」跳文档的根因之一）。
       const previewPath = typeof absPath === 'string' && absPath !== '' ? absPath : item.relPath
       const cardExt = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
@@ -7419,7 +7419,7 @@ ${absPath}
               const r = await callHost('preview', { path: previewPath })
               if (cancelledDoc) return
               if (r?.ok !== true) { setState({ status: 'doc' }); return }
-              // v1.8.0：Office（docx / xlsx / pptx）由宿主抽出一段纯文本返回，
+              // v1.7.1：Office（docx / xlsx / pptx）由宿主抽出一段纯文本返回，
               // 卡片直接按文本卡渲染 —— 老板要的「像 md / txt 一样先看到内容」。
               if (r.kind === 'text') {
                 const text = String(r.text ?? '')
@@ -7528,7 +7528,7 @@ ${absPath}
           observer.disconnect()
           cleanup()
         }
-      // v1.8.0 修：必须带 mtime / size —— 文件被覆盖后 item 换了新对象、
+      // v1.7.1 修：必须带 mtime / size —— 文件被覆盖后 item 换了新对象、
       // mtime 变了，但 relPath 不变，少了这两个依赖 effect 不会重跑，
       // 卡片一直显示上一次抽出来的文字（老板报「不跟随文件内容变动」）。
       }, [node, item.relPath, item.mtime, item.size, previewPath, gate, isDocCard, isTextCard, isImageCard])
@@ -7554,7 +7554,7 @@ ${absPath}
       // <button> 里嵌 <button> 是非法结构（浏览器会拆 DOM），所以文件卡换成 div + role=button；
       // 图片卡维持原 <button>，一个字节不动。
       const ftype = ftypeOfExt(cardExt)
-      // v1.8.0：徽标压到 3 字符 —— 4 字符（DOCX / PPTX）在 200px 卡片里要吃掉
+      // v1.7.1：徽标压到 3 字符 —— 4 字符（DOCX / PPTX）在 200px 卡片里要吃掉
       // 近 40px，文件名被挤得只剩 6 个字。DOCX→DOC 这种无损缩短能多留两个字。
       const BADGE_ALIAS = {
         docx: 'DOC', doc: 'DOC', pptx: 'PPT', ppt: 'PPT', ppsx: 'PPT', pps: 'PPT',
@@ -12094,7 +12094,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const ext = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
         const isTextFile = DG_TEXT_PREVIEW_EXTS.has(ext)
         /**
-         * v1.8.0：宿主对超大 Office（实测 195 MB 的 ppt）直接报「超过预览大小上限」，
+         * v1.7.1：宿主对超大 Office（实测 195 MB 的 ppt）直接报「超过预览大小上限」，
          * 这条路上插件自己出文字，浮层里显示正文前若干行 + 「用本机程序打开」出口。
          * 不做首页缩略图：渲染成图要起本机 PowerPoint COM，成本大于收益。
          */
@@ -12110,7 +12110,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         // PDF 走 pdf 模式：host 侧已把 PDF 渲成每页 PNG，前端拿到的就是 pdf 形态（pages[]）。
         const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : (isOfficeDoc ? 'office' : 'svg'))
         /**
-         * v1.8.0：把绝对路径一起存进浮层状态。
+         * v1.7.1：把绝对路径一起存进浮层状态。
          * 图纸渲不出来时（缺 ezdxf / DWG 缺 accoreconsole），错误态里要给一个
          * 「用本机程序打开」的出口 —— 那个按钮在另一段渲染代码里，只能从 state 取路径。
          */
@@ -12316,7 +12316,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }
       }, [load, kind, scope, page, t, showPasteNotice, pushUndo])
 
-      /** 在资源管理器里定位。v1.8.0：优先用绝对路径，见 fileCardExtras 的说明。 */
+      /** 在资源管理器里定位。v1.7.1：优先用绝对路径，见 fileCardExtras 的说明。 */
       const doReveal = React.useCallback(async (item, absHint) => {
         try {
           const abs = typeof absHint === 'string' && absHint !== '' ? absHint : String(item?.absPath ?? '')
@@ -12329,7 +12329,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [t, showPasteNotice])
 
       /**
-       * 用本机程序打开（v1.7.6 起叫「用 AutoCAD 打开」，v1.8.0 扩到所有文件）。
+       * 用本机程序打开（v1.7.6 起叫「用 AutoCAD 打开」，v1.7.1 扩到所有文件）。
        * 复用 host 现成的 reveal mode=play —— explorer 按系统关联把文件交给
        * AutoCAD / PowerPoint / WPS / PS / 播放器，插件不碰进程参数。
        */
@@ -14039,7 +14039,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },
         onCopyFile: (relPath) => doCopyAssets([relPath]),
         /**
-         * v1.8.0：优先传绝对路径。
+         * v1.7.1：优先传绝对路径。
          * 老板实测的 bug：PPT「打开所在位置」跳到了「此电脑 → 文档」。
          * 两处一起修 —— 前端不再拿 relPath 去拼（虚拟根 / 同名文件会拼错），
          * 后端 explorer 参数也不再让 Node 自动加引号（见 host/http.js 的注释）。
@@ -14080,7 +14080,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           const ext = (fileName.match(/\.([^.]+)$/)?.[1] ?? '').toLowerCase()
           // 图纸：宿主没有矢量渲染器，走插件自己的高清 SVG 浮层。
           const DRAWING_EXTS = new Set(['dxf', 'dwg'])
-          // v1.8.0（老板第三轮）：左键统一进「放大预览」。
+          // v1.7.1（老板第三轮）：左键统一进「放大预览」。
           // 图纸不再直接甩给 AutoCAD —— 先进插件浮层的高清图（滚轮放大 / 拖动 / 框选批注），
           // 浮层渲不出来（缺 ezdxf、DWG 缺 accoreconsole）才退回本机 CAD 外开，
           // 保证「点了总能看到点什么」，而不是只有一个外部程序窗口。
@@ -14090,7 +14090,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             return
           }
           /**
-           * v1.8.0：老版 PowerPoint（.ppt / .pps，OLE 容器）不让宿主接 ——
+           * v1.7.1：老版 PowerPoint（.ppt / .pps，OLE 容器）不让宿主接 ——
            * 宿主那条链路是 LibreOffice 转 PDF 再渲染，老板实测点开是**全黑**，
            * 而插件自己解二进制能稳定拿到文字。这里只兜这一类。
            *
@@ -14103,7 +14103,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             if (openDrawingPreview(abs, target)) return
           }
           /**
-           * v1.8.0：宿主的 Office 预览走它自己的转换服务，有大小上限
+           * v1.7.1：宿主的 Office 预览走它自己的转换服务，有大小上限
            * （195 MB 的 ppt 实测直接报「超过预览大小上限」）。这种文件送过去
            * 只会得到一页红字，所以超过阈值先由插件出文字，浮层里还能再
            * 「用本机程序打开」。常规大小的 OOXML（docx/xlsx/pptx）仍走宿主原生 ——
@@ -15165,7 +15165,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 }, '✕'),
               ]),
               h('div', {
-                // v1.8.0：文本模式换白纸黑字。此前 body 底色是硬编码的 #101319，
+                // v1.7.1：文本模式换白纸黑字。此前 body 底色是硬编码的 #101319，
                 // 而正文 / 提示文字的颜色跟着主题走 —— 浅色主题下深字压深底，
                 // 整页看起来「全黑」（老板点 .ppt 就是这个现象）。
                 // 只在 ready + text 时加：错误态仍留在深底上，配浅色提示。
@@ -15337,7 +15337,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         drawingPreview.status === 'loading'
                           ? t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading')
                           : drawingPreview.message),
-                      // v1.8.0：图纸渲不出来（缺 ezdxf / 缺 accoreconsole）时给一条出路。
+                      // v1.7.1：图纸渲不出来（缺 ezdxf / 缺 accoreconsole）时给一条出路。
                       // 老板要的是「点了总能看到点什么」—— 不能只留一句「无法预览」。
                       drawingPreview.status === 'error'
                         && (drawingPreview.mode === 'svg' || drawingPreview.mode === 'office')
@@ -15661,7 +15661,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 ? format(t('ctxHideSelected'), { n: selected.size })
                 : undefined,
               onReveal: () => { void doReveal(ctxMenu.item, ctxMenu.absPath) },
-              // v1.8.0（老板第三轮）：所有文件都给「用本机程序打开」——
+              // v1.7.1（老板第三轮）：所有文件都给「用本机程序打开」——
               // 左键是插件内 / 宿主右侧栏的「看」，右键才是「交给本机对应软件去改」。
               // 图纸沿用 AutoCAD 文案，其余按系统关联（PPT → PowerPoint/WPS、PSD → PS…）。
               onOpenExternal: () => { void doOpenExternal(ctxMenu.item, ctxMenu.absPath) },

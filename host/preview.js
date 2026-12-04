@@ -33,7 +33,7 @@ import { extractOfficeText } from './office-text.js'
 export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.pdf'])
 
 /**
- * v1.8.0：Office 走「文字预览」，与图纸 / PDF 共用同一个 op 和同一套磁盘缓存。
+ * v1.7.1：Office 走「文字预览」，与图纸 / PDF 共用同一个 op 和同一套磁盘缓存。
  *
  * 老板要的是「PPT / Excel / Word 像 md / txt 一样先看到内容」——
  * 卡片缩略图里显示前几行文字就够了，点开仍交给宿主右侧栏（源文件实时刷新）。
@@ -424,7 +424,7 @@ export async function renderPreview(absPath, config) {
 }
 
 /**
- * Office 文档的文字预览（v1.8.0）。
+ * Office 文档的文字预览（v1.7.1）。
  *
  * 只产出一段纯文本，与 md / txt 的缩略同一套呈现，缓存也按文本落
  * （`<指纹>.office.txt`，与 SVG 同目录，pruneCache 一并清理）。
