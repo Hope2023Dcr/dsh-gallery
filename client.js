@@ -3611,6 +3611,16 @@ async function encodeMaskPngBytes(imageData, width, height) {
   display: flex; align-items: center; justify-content: center;
   overflow: auto; background: #101319;
 }
+/* 文本类（纯文字 / Office 抽出来的正文）走白纸黑字：
+   底色是固定的，文字颜色也必须固定，别让它跟着主题变量走 ——
+   浅色主题下那会变成深字压深底，看上去一片全黑。
+   对齐 flex-start 让长文本从顶上开始排，不要垂直居中。 */
+.dg-drawingBody--text {
+  background: #ffffff;
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
+}
+.dg-drawingBody--text .dg-drawingText { color: #1b1f26; }
 /* 缩放层：宽度/高度由内联样式按倍率给（放大即重新布局，矢量永远清晰）。
    宽度是百分比，作为 flex 子项要 flex:0 0 auto 才能按百分比撑开 */
 .dg-drawingStage {
@@ -3690,7 +3700,13 @@ async function encodeMaskPngBytes(imageData, width, height) {
   max-width: 100%; display: block; background: #fff;
   box-shadow: 0 2px 12px rgba(0, 0, 0, .38);
 }
-.dg-drawingHint { padding: 18px; font-size: 13px; line-height: 1.7; opacity: .82; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.dg-drawingHint {
+  padding: 18px; font-size: 13px; line-height: 1.7;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  /* 提示画在深色 body 上，颜色必须固定为浅色 —— 用主题变量会在浅色主题下
+     变成深字，错误原因就「看不见」了（老板看到的全黑也包括这种情况）。 */
+  color: #cfd6e2;
+}
 /* 缩放控件与操作提示 */
 .dg-drawingZoomBox { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
 .dg-drawingZoomVal { min-width: 52px; justify-content: center; font-variant-numeric: tabular-nums; }
@@ -7512,7 +7528,10 @@ ${absPath}
           observer.disconnect()
           cleanup()
         }
-      }, [node, item.relPath, previewPath, gate, isDocCard, isTextCard, isImageCard])
+      // v1.8.0 修：必须带 mtime / size —— 文件被覆盖后 item 换了新对象、
+      // mtime 变了，但 relPath 不变，少了这两个依赖 effect 不会重跑，
+      // 卡片一直显示上一次抽出来的文字（老板报「不跟随文件内容变动」）。
+      }, [node, item.relPath, item.mtime, item.size, previewPath, gate, isDocCard, isTextCard, isImageCard])
 
       // v1.6.8：交付项的宽高可能缺失（null/undefined）；旧判断 `!== null`
       // 会让 undefined 漏过去，format 后显示成 `(w) × (h)`。必须是有效正数才显示。
@@ -13939,11 +13958,24 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             return
           }
           /**
+           * v1.8.0：老版 PowerPoint（.ppt / .pps，OLE 容器）不让宿主接 ——
+           * 宿主那条链路是 LibreOffice 转 PDF 再渲染，老板实测点开是**全黑**，
+           * 而插件自己解二进制能稳定拿到文字。这里只兜这一类。
+           *
+           * 刻意**不**把 .doc / .xls 一起拿过来：老板两次强调 Word 走宿主原生
+           * 是为了「直指源文件、改一处预览跟着刷新」，为了一个黑屏把那条能力
+           * 全换掉，等于用次要功能换掉更重要的能力。只有确认它也黑，才动它。
+           */
+          const LEGACY_OFFICE_EXTS = new Set(['ppt', 'pps'])
+          if (LEGACY_OFFICE_EXTS.has(ext)) {
+            if (openDrawingPreview(abs, target)) return
+          }
+          /**
            * v1.8.0：宿主的 Office 预览走它自己的转换服务，有大小上限
            * （195 MB 的 ppt 实测直接报「超过预览大小上限」）。这种文件送过去
            * 只会得到一页红字，所以超过阈值先由插件出文字，浮层里还能再
-           * 「用本机程序打开」。常规大小的 Office 仍走宿主原生 —— 直指源文件、
-           * 改动实时刷新，那才是老板要的效果。
+           * 「用本机程序打开」。常规大小的 OOXML（docx/xlsx/pptx）仍走宿主原生 ——
+           * 直指源文件、改动实时刷新，那才是老板要的效果。
            */
           const OFFICE_EXTS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pps', 'ppsx'])
           if (OFFICE_EXTS.has(ext) && Number(target?.size ?? 0) > 50 * 1024 * 1024) {
@@ -14964,7 +14996,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 }, '✕'),
               ]),
               h('div', {
-                className: 'dg-drawingBody',
+                // v1.8.0：文本模式换白纸黑字。此前 body 底色是硬编码的 #101319，
+                // 而正文 / 提示文字的颜色跟着主题走 —— 浅色主题下深字压深底，
+                // 整页看起来「全黑」（老板点 .ppt 就是这个现象）。
+                // 只在 ready + text 时加：错误态仍留在深底上，配浅色提示。
+                className: 'dg-drawingBody'
+                  + (drawingPreview.status === 'ready' && drawingPreview.mode === 'text'
+                    ? ' dg-drawingBody--text'
+                    : ''),
                 key: 'body',
                 ref: drawingBodyRef,
                 'data-gallery-drawing-zoom': drawingZoom,

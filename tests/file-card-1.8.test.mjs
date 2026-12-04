@@ -220,3 +220,43 @@ test('F12 类型配色：PPT 单独一色，徽标实色底', () => {
   assert.ok(badge.includes('color: #fff'), '徽标文字用白色')
   assert.ok(badge.includes('background: var(--dg-ftype'), '徽标底色用纯格式色（不是淡混色）')
 })
+
+test('F13 老二进制 Office 不进宿主，由插件出文字（.ppt 实测全黑）', () => {
+  // 宿主那条链路是 LibreOffice 转 PDF 再渲染，老板实测 .ppt 点开是全黑。
+  // 老格式（OLE 容器）一律走插件浮层，先给文字，再给「用本机程序打开」的出口。
+  // 只兜 .ppt / .pps —— .doc / .xls 留在宿主原生（老板要的实时刷新在这里）。
+  assert.ok(CLIENT.includes("const LEGACY_OFFICE_EXTS = new Set(['ppt', 'pps'])"),
+    '只有老版 PowerPoint 走插件的文字兜底')
+  const start = CLIENT.indexOf('const LEGACY_OFFICE_EXTS')
+  assert.ok(start > 0)
+  const block = CLIENT.slice(start, start + 220)
+  assert.ok(block.includes('if (openDrawingPreview(abs, target)) return'),
+    '命中老格式必须先试图件浮层，不能再往宿主送')
+  // 新的 OOXML 仍走宿主原生（直指源文件、改动实时刷新），别一起劫走。
+  assert.ok(CLIENT.includes("const OFFICE_EXTS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pps', 'ppsx'])"),
+    '大小兜底分支还在')
+})
+
+test('F14 卡片预览监听 mtime / size，文件改了要重新抽文字', () => {
+  // 老板报「列表里抽出来的文字不跟随文件内容变动」：effect 依赖里只有 relPath，
+  // 文件被覆盖后 item 换了新 mtime 但 relPath 没变，effect 不重跑，卡片一直显示旧文字。
+  const dep = CLIENT.match(/\}, \[node, item\.relPath[^\]]*\]\)/)
+  assert.ok(dep !== null, '文档 / 文本卡的预览 effect 必须存在')
+  assert.ok(dep[0].includes('item.mtime'), '依赖数组必须带 mtime')
+  assert.ok(dep[0].includes('item.size'), '依赖数组必须带 size')
+})
+
+test('F15 文本浮层白纸黑字，不再深字压深底', () => {
+  // 浮层正文容器底色是硬编码的 #101319，而文字颜色原本跟随主题；
+  // 浅色主题下就是深字压深底 —— 整页「全黑」，连错误提示都看不见。
+  assert.ok(CLIENT.includes(".dg-drawingBody--text {"), '文本模式要有白底变体')
+  const css = CLIENT.slice(CLIENT.indexOf('.dg-drawingBody--text {'),
+    CLIENT.indexOf('.dg-drawingBody--text {') + 260)
+  assert.ok(css.includes('background: #ffffff'), '文本模式底色固定白')
+  assert.ok(CLIENT.includes('.dg-drawingBody--text .dg-drawingText { color: #1b1f26; }'),
+    '文本模式文字固定深色')
+  assert.ok(CLIENT.includes("drawingPreview.status === 'ready' && drawingPreview.mode === 'text'"),
+    '只在 ready + text 时启用，错误态仍留在深底上')
+  const hint = CLIENT.slice(CLIENT.indexOf('.dg-drawingHint {'), CLIENT.indexOf('.dg-drawingHint {') + 420)
+  assert.ok(hint.includes('color: #cfd6e2'), '深底上的提示文字必须固定浅色')
+})
