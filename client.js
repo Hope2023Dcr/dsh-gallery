@@ -31,6 +31,18 @@ const DG_MACHINE_FILE_RE = /\.(json|jsonl|ndjson|py|pyd|pyc|ipynb|js|mjs|cjs|ts|
 /** 文本类扩展名：卡片显示内容片段，点击打开文本浮层（2026-12-03）。 */
 const DG_TEXT_PREVIEW_EXTS = new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', '.html', '.htm', '.scr', '.lsp', '.bas'])
 
+/**
+ * Office 文档扩展名：走插件自己的文档浮层（v1.7.9）。
+ *
+ * 宿主原生确实有 office / excel 渲染器（也认这些扩展名），但那边是 canvas 只读渲染，
+ * 没有插件的框选批注层，而图片查看器有。老板要求 office / excel / pdf 三者
+ * 「像图片一样放大、拖动、标记」—— 那就统一走插件浮层：
+ *   doc/docx/xls/xlsx/ppt/pptx ──► LibreOffice Kit ──► PDF ──► 每页 PNG
+ *   pdf ──────────────────────► pypdfium2 ────────► 每页 PNG
+ * 三种格式共用同一套预览层，交互完全一致。
+ */
+const DG_OFFICE_EXTS = new Set(['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'])
+
 /** 图片扩展名（缩略图/查看器/原图模式共用）。 */
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']
 
@@ -977,6 +989,14 @@ async function encodeMaskPngBytes(imageData, width, height) {
       fileTypeHint: '文件格式',
       docPreviewLoading: '正在打开…',
       docPreviewPages: '显示 {shown} / {total} 页',
+      docAnnotMode: '标记',
+      docAnnotModeOn: '标记中',
+      docAnnotHint: '按住左键拖动框选区域 · 可写说明 · 再点一次「标记」退出',
+      docAnnotNote: '批注说明（可留空）',
+      docAnnotSave: '记下',
+      docAnnotCancel: '取消',
+      docAnnotEmpty: '框选区域太小了',
+      docAnnotSaved: '已记下 {n} 处标记',
       textPreviewFailed: '无法读取这个文件的内容',
       inheritedBadge: '继承',
       inheritedBadgeHint: '继承自主线的产出；除删除会同步影响源对话外，用法与本对话产出相同',
@@ -1531,6 +1551,14 @@ async function encodeMaskPngBytes(imageData, width, height) {
       fileTypeHint: 'File type',
       docPreviewLoading: 'Opening…',
       docPreviewPages: 'Showing {shown} of {total} pages',
+      docAnnotMode: 'Mark',
+      docAnnotModeOn: 'Marking',
+      docAnnotHint: 'Drag with the left button to mark a region · add a note · click Mark again to exit',
+      docAnnotNote: 'Annotation note (optional)',
+      docAnnotSave: 'Save',
+      docAnnotCancel: 'Cancel',
+      docAnnotEmpty: 'Region too small',
+      docAnnotSaved: 'Marked {n} region(s)',
       textPreviewFailed: 'Unable to read this file',
       inheritedBadge: 'Inherited',
       inheritedBadgeHint: 'Inherited from the parent chat; works like this chat’s own output, except deleting it also affects the source chat',
@@ -3567,6 +3595,64 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-drawingImg { max-width: 100%; max-height: 100%; display: block; }
 /* PDF 每页一张 PNG，竖排；页面本身给白底和投影，翻页感更接近阅读器。
    高度交给内容撑开（不再 100% + 自己滚），这样父层才能整页滚动、缩放时才不打架 */
+/* v1.7.9 文档浮层批注：标记框叠在页面上，页内归一化坐标 */
+.dg-docAnnotBox {
+  position: absolute;
+  border: 2px solid #ff8a3d;
+  background: rgba(255, 138, 61, 0.18);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.dg-docAnnotBox--draft { border-style: dashed; }
+.dg-docAnnotBox--saved { border-color: #ff8a3d; }
+.dg-docAnnotTag {
+  position: absolute;
+  transform: translateY(-100%);
+  background: #ff8a3d;
+  color: #1b1206;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 0 5px;
+  border-radius: 3px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.dg-docAnnotPageWrap { position: relative; }
+.dg-docAnnotEditor {
+  position: absolute;
+  z-index: 5;
+  min-width: 220px;
+  max-width: 320px;
+  background: var(--dg-panel, #1f2126);
+  border: 1px solid #45484f;
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+.dg-docAnnotEditor textarea {
+  width: 100%;
+  min-height: 54px;
+  resize: vertical;
+  font: inherit;
+  padding: 5px 6px;
+  border-radius: 4px;
+  border: 1px solid #45484f;
+  background: #14161a;
+  color: inherit;
+}
+.dg-docAnnotEditorRow { display: flex; gap: 6px; justify-content: flex-end; }
+.dg-docAnnotNotice {
+  font-size: 11px;
+  opacity: 0.85;
+  color: #ffb27a;
+}
+
 .dg-drawingPages {
   width: 100%;
   display: flex; flex-direction: column; align-items: center; gap: 12px;
@@ -7225,7 +7311,10 @@ ${absPath}
       // 卡片会空白重试三次（老板截图里 dwg 卡片就是空的）。改成类型占位，点击走文档预览。
       const rawExt = String(item?.extension ?? '').toLowerCase()
       const cardExt = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
-      const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || cardExt === '.pdf'
+      // v1.7.9：office / excel 也算文档卡 —— 原来只认 dxf/dwg/pdf，
+      // xlsx / docx 被当图片卡走 <img> 取图（必然失败，卡片空白），
+      // 点击又落到图片查看器，预览内容永远出不来。
+      const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || cardExt === '.pdf' || DG_OFFICE_EXTS.has(cardExt)
       const isTextCard = DG_TEXT_PREVIEW_EXTS.has(cardExt)
       // 2026-12-03：只有非图片卡才给名称加淡底标签。
       // 图片卡的缩略图本身就是识别锚点，名称保持原样（老板明确要求别动图片卡）。
@@ -11725,6 +11814,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * status: loading | ready | error
        */
       const [drawingPreview, setDrawingPreview] = React.useState(null)
+      // v1.7.9：文档浮层的矩形框选批注（PDF / Office / Excel 共用一套）。
+      // 坐标契约与图片查看器一致：页内归一化 0–1，形状固定 rect。
+      // 标记模式开关是必须的：浮层里左键拖 = 平移，两种手势会打架，
+      // 跟图片查看器一样先进「标记模式」再画。
+      const [docAnnotMode, setDocAnnotMode] = React.useState(false)
+      const [docAnnots, setDocAnnots] = React.useState([])
+      const [docAnnotDraft, setDocAnnotDraft] = React.useState(null)
+      const [docAnnotEditing, setDocAnnotEditing] = React.useState(null)
+      const [docAnnotNotice, setDocAnnotNotice] = React.useState('')
+      const docAnnotDragRef = React.useRef(null)
       /**
        * 图纸浮层的视图状态（2026-12-03）：缩放。
        *
@@ -11807,9 +11906,12 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const rawExt = String(item?.extension ?? '').toLowerCase()
         const ext = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
         const isTextFile = DG_TEXT_PREVIEW_EXTS.has(ext)
-        if (!isTextFile && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
+        const isOfficeFile = DG_OFFICE_EXTS.has(ext)
+        if (!isTextFile && !isOfficeFile && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
         const title = String(item?.name ?? '')
-        const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : 'svg')
+        // office 走 pdf 模式：host 侧已把文档转成 PDF 并渲成每页 PNG，
+        // 前端拿到的就是 pdf 形态（pages[]），与 PDF 预览完全同路。
+        const mode = (ext === '.pdf' || isOfficeFile) ? 'pdf' : (isTextFile ? 'text' : 'svg')
         const releaseUrls = () => {
           for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
           drawingUrlRef.current = []
@@ -11825,9 +11927,15 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
           return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
         }
-        setDrawingPreview({ title, mode, status: 'loading', urls: [], total: 0, message: '' })
+        setDrawingPreview({ title, mode, status: 'loading', urls: [], total: 0, message: '', relPath: String(item?.relPath ?? '') })
         // 换一张图纸就回到 100%：沿用上一张的缩放/平移，会让人以为新图没画全。
         resetDrawingView()
+        // v1.7.9：换文档时清掉上一份的批注（批注按当前文档记，不跨文档混用）。
+        setDocAnnotMode(false)
+        setDocAnnots([])
+        setDocAnnotDraft(null)
+        setDocAnnotEditing(null)
+        setDocAnnotNotice('')
         void (async () => {
           try {
             if (mode === 'text') {
@@ -11999,6 +12107,112 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           showPasteNotice('fail', format(t('cadOpenFailed'), { message: String(error?.message ?? error) }))
         }
       }, [t, showPasteNotice])
+
+      /**
+       * v1.7.9：文档浮层的矩形框选批注。
+       *
+       * 为什么自己实现、而不是复用图片查看器的 AnnotationLayer：
+       *   图片那边的批注挂在 <img> 上，依赖查看器的 pan/zoom 状态与弹窗编辑流程；
+       *   文档浮层是「多页纵向栈 + 布局尺寸缩放」，坐标系不同（页内归一化）。
+       *   这里只做老板要的那一种：矩形框选 + 可写说明；数据结构与落盘格式
+       *   完全复用图片那边（region 归一化 + annotations 数组），Agent 侧读法不变。
+       */
+      const docAnnotPages = React.useCallback(() => Array.from(document.querySelectorAll('.dg-drawingPage')), [])
+      const onDocAnnotPointerDown = React.useCallback((event) => {
+        if (!docAnnotMode) return
+        if (event.button !== 0) return
+        if (drawingPreview === null || drawingPreview.mode !== 'pdf') return
+        const pageEl = event.target instanceof Element ? event.target.closest('.dg-drawingPage') : null
+        if (pageEl === null) return
+        const pages = docAnnotPages()
+        const pageIndex = pages.indexOf(pageEl)
+        if (pageIndex < 0) return
+        const box = pageEl.getBoundingClientRect()
+        if (box.width <= 0 || box.height <= 0) return
+        event.stopPropagation()
+        event.preventDefault()
+        try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* 忽略 */ }
+        const start = {
+          x: clamp01((event.clientX - box.left) / box.width),
+          y: clamp01((event.clientY - box.top) / box.height),
+        }
+        docAnnotDragRef.current = { pageIndex, start, pointerId: event.pointerId }
+        setDocAnnotDraft({ pageIndex, x: start.x, y: start.y, w: 0, h: 0 })
+      }, [docAnnotMode, drawingPreview, docAnnotPages])
+      const onDocAnnotPointerMove = React.useCallback((event) => {
+        const drag = docAnnotDragRef.current
+        if (drag === null) return
+        const pageEl = docAnnotPages()[drag.pageIndex]
+        if (pageEl === undefined) return
+        const box = pageEl.getBoundingClientRect()
+        if (box.width <= 0 || box.height <= 0) return
+        event.stopPropagation()
+        const p = {
+          x: clamp01((event.clientX - box.left) / box.width),
+          y: clamp01((event.clientY - box.top) / box.height),
+        }
+        setDocAnnotDraft({
+          pageIndex: drag.pageIndex,
+          x: Math.min(drag.start.x, p.x),
+          y: Math.min(drag.start.y, p.y),
+          w: Math.abs(p.x - drag.start.x),
+          h: Math.abs(p.y - drag.start.y),
+        })
+      }, [docAnnotPages])
+      const onDocAnnotPointerUp = React.useCallback((event) => {
+        const drag = docAnnotDragRef.current
+        if (drag === null) return
+        docAnnotDragRef.current = null
+        event.stopPropagation()
+        setDocAnnotDraft((prev) => {
+          if (prev === null) return null
+          if (prev.w < 0.005 || prev.h < 0.005) {
+            setDocAnnotNotice(t('docAnnotEmpty'))
+            return null
+          }
+          setDocAnnotEditing({ ...prev, note: '' })
+          return null
+        })
+      }, [t])
+      /** 保存一条批注：写内存 + 落盘到「待处理反馈」（Agent 侧可拉到）。 */
+      const commitDocAnnot = React.useCallback(() => {
+        const editing = docAnnotEditing
+        if (editing === null) return
+        const relPath = String(drawingPreview?.relPath ?? '')
+        if (relPath === '') { setDocAnnotEditing(null); return }
+        const item = {
+          id: 'docann-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+          shape: 'rect',
+          x: editing.x,
+          y: editing.y,
+          w: editing.w,
+          h: editing.h,
+          note: String(editing.note ?? '').slice(0, ANNOTATION_LIMITS.maxNoteLength),
+          page: editing.pageIndex,
+          createdAt: Date.now(),
+        }
+        const next = [...docAnnots, item]
+        setDocAnnots(next)
+        setDocAnnotEditing(null)
+        setDocAnnotNotice(format(t('docAnnotSaved'), { n: next.length }))
+        // 落盘：与图片批注同一份格式（region 归一化 + annotations 数组）
+        void recordPendingFeedbackRef.current?.([{
+          path: relPath,
+          item: {
+            action: 'annotate',
+            region: { x: item.x, y: item.y, w: item.w, h: item.h },
+            annotations: next.map((a) => ({
+              id: a.id,
+              note: a.note,
+              region: { x: a.x, y: a.y, w: a.w, h: a.h },
+              markedAt: a.createdAt,
+            })),
+            category: 'unknown',
+            sessionId: '',
+            markedAt: Date.now(),
+          },
+        }])
+      }, [docAnnotEditing, docAnnots, drawingPreview, t])
 
       /** v1.7.6：图纸一律外开；PDF / 文本仍走浮层。 */
       const openDrawingOrExternal = React.useCallback((abs, item) => {
@@ -13609,13 +13823,25 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             void doOpenExternal(target)
             return
           }
+          // v1.7.9：PDF 与 Office/Excel 走插件浮层 —— 浮层里有滚轮缩放（不用按 Ctrl）、
+          // 拖动平移、矩形框选批注，和图片查看器一致；宿主原生那边只有 Ctrl+滚轮缩放、
+          // 没有拖动也没有批注。host 侧已能把 office 转成 PDF 页面图。
+          if (ext === 'pdf' || DG_OFFICE_EXTS.has('.' + ext)) {
+            if (openDrawingPreview(abs, target)) return
+            void copyText(abs)
+            return
+          }
           // 宿主 documentpreview 明确打不开的二进制/媒体（与 app.asar 的
           // UNVIEWABLE_BINARY_EXTENSIONS 对齐，宿主此时不会加 text 兜底）。
           const UNVIEWABLE_EXTS = new Set([
             'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'wmv', 'm4v',
             'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus',
             'zip', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar', 'tar', 'jar',
-            'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp',
+            // v1.7.8：doc/docx/ppt/pptx 与 xls/xlsx 由宿主 office / excel 渲染器认领
+            // （读 app.asar 的 documentpreview 注册表确认），不能算 unviewable ——
+            // 否则注册表虽然匹配到、判定却把它们踢回插件兜底（复制路径），预览一片空白。
+            // odt/ods/odp 宿主确实没有渲染器，仍留在清单里。
+            'odt', 'ods', 'odp',
             'pages', 'numbers', 'exe', 'dll', 'so', 'dylib', 'bin', 'o', 'class',
             'pyc', 'wasm', 'ttf', 'otf', 'woff', 'woff2', 'eot', 'dmg', 'iso', 'img',
             'sqlite', 'db', 'psd', 'ai', 'sketch', 'tiff', 'tif', 'heic', 'heif', 'avif',
@@ -14565,6 +14791,22 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       }, '+'),
                     ])
                   : null,
+                // v1.7.9：标记模式开关。浮层里左键拖 = 平移，框选批注要另开一个模式，
+                // 两种手势不能同时占用左键拖动（跟图片查看器进入「标注」的做法一致）。
+                drawingPreview.mode === 'pdf'
+                  ? h('button', {
+                      type: 'button',
+                      className: 'dg-btn' + (docAnnotMode ? ' dg-btnActive' : ''),
+                      key: 'annotmode',
+                      title: t('docAnnotHint'),
+                      'aria-label': t('docAnnotMode'),
+                      'data-gallery-annot-mode': docAnnotMode ? '1' : '0',
+                      onClick: () => {
+                        setDocAnnotMode((v) => !v)
+                        setDocAnnotNotice('')
+                      },
+                    }, docAnnotMode ? t('docAnnotModeOn') : t('docAnnotMode'))
+                  : null,
                 drawingPreview.status === 'loading'
                   ? h('span', { className: 'dg-drawingState', key: 'state' },
                       t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading'))
@@ -14598,11 +14840,21 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                   cursor: drawingZoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default',
                   touchAction: 'none',
                 },
-                onPointerDown: drawingPreview.status === 'ready' ? onDrawingPointerDown : undefined,
-                onPointerMove: drawingPreview.status === 'ready' ? onDrawingPointerMove : undefined,
-                onPointerUp: drawingPreview.status === 'ready' ? endDrawingDrag : undefined,
-                onPointerLeave: drawingPreview.status === 'ready' ? endDrawingDrag : undefined,
-                onPointerCancel: drawingPreview.status === 'ready' ? endDrawingDrag : undefined,
+                onPointerDown: drawingPreview.status === 'ready'
+                  ? (docAnnotMode ? onDocAnnotPointerDown : onDrawingPointerDown)
+                  : undefined,
+                onPointerMove: drawingPreview.status === 'ready'
+                  ? (docAnnotMode ? onDocAnnotPointerMove : onDrawingPointerMove)
+                  : undefined,
+                onPointerUp: drawingPreview.status === 'ready'
+                  ? (docAnnotMode ? onDocAnnotPointerUp : endDrawingDrag)
+                  : undefined,
+                onPointerLeave: drawingPreview.status === 'ready'
+                  ? (docAnnotMode ? onDocAnnotPointerUp : endDrawingDrag)
+                  : undefined,
+                onPointerCancel: drawingPreview.status === 'ready'
+                  ? (docAnnotMode ? onDocAnnotPointerUp : endDrawingDrag)
+                  : undefined,
                 onDoubleClick: drawingPreview.status === 'ready' ? onDrawingDoubleClick : undefined,
               },
                 drawingPreview.status === 'ready'
@@ -14628,13 +14880,90 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                           }, String(drawingPreview.text ?? ''))
                         : drawingPreview.mode === 'pdf'
                           ? h('div', { className: 'dg-drawingPages', key: 'pages' },
-                              (drawingPreview.urls || []).map((url, index) => h('img', {
-                                className: 'dg-drawingPage',
-                                key: 'page-' + index,
-                                src: url,
-                                alt: drawingPreview.title + ' · ' + String(index + 1),
-                                draggable: false,
-                              })))
+                              (drawingPreview.urls || []).map((url, index) => {
+                                // 每页：图片 + 叠在上面的批注框（页内归一化坐标）
+                                const pageAnnots = docAnnots.filter((a) => Number(a.page ?? 0) === index)
+                                const draft = docAnnotDraft !== null && docAnnotDraft.pageIndex === index ? docAnnotDraft : null
+                                const editing = docAnnotEditing !== null && docAnnotEditing.pageIndex === index ? docAnnotEditing : null
+                                const boxes = []
+                                pageAnnots.forEach((a, ai) => {
+                                  boxes.push(h('div', {
+                                    className: 'dg-docAnnotBox dg-docAnnotBox--saved',
+                                    key: 'annot-' + a.id,
+                                    'data-gallery-annot': '1',
+                                    style: {
+                                      left: (a.x * 100) + '%',
+                                      top: (a.y * 100) + '%',
+                                      width: (a.w * 100) + '%',
+                                      height: (a.h * 100) + '%',
+                                    },
+                                  }, a.note !== ''
+                                    ? h('span', { className: 'dg-docAnnotTag', key: 'tag' }, a.note)
+                                    : null))
+                                })
+                                if (draft !== null) {
+                                  boxes.push(h('div', {
+                                    className: 'dg-docAnnotBox dg-docAnnotBox--draft',
+                                    key: 'annot-draft',
+                                    'data-gallery-annot-draft': '1',
+                                    style: {
+                                      left: (draft.x * 100) + '%',
+                                      top: (draft.y * 100) + '%',
+                                      width: (draft.w * 100) + '%',
+                                      height: (draft.h * 100) + '%',
+                                    },
+                                  }))
+                                }
+                                if (editing !== null) {
+                                  boxes.push(h('div', {
+                                    className: 'dg-docAnnotEditor',
+                                    key: 'annot-editor',
+                                    'data-gallery-annot-editor': '1',
+                                    style: {
+                                      left: Math.min(72, (editing.x * 100)) + '%',
+                                      top: Math.min(88, ((editing.y + editing.h) * 100)) + '%',
+                                    },
+                                    onPointerDown: (e) => { e.stopPropagation() },
+                                  }, [
+                                    h('textarea', {
+                                      key: 'note',
+                                      'data-gallery-annot-note': '1',
+                                      placeholder: t('docAnnotNote'),
+                                      value: String(editing.note ?? ''),
+                                      maxLength: ANNOTATION_LIMITS.maxNoteLength,
+                                      onChange: (e) => setDocAnnotEditing((prev) => (prev === null ? null : { ...prev, note: e.target.value })),
+                                    }),
+                                    h('div', { className: 'dg-docAnnotEditorRow', key: 'row' }, [
+                                      h('button', {
+                                        type: 'button',
+                                        className: 'dg-btn',
+                                        key: 'cancel',
+                                        onClick: () => { setDocAnnotEditing(null) },
+                                      }, t('docAnnotCancel')),
+                                      h('button', {
+                                        type: 'button',
+                                        className: 'dg-btn dg-btnPrimary',
+                                        key: 'save',
+                                        'data-gallery-annot-save': '1',
+                                        onClick: () => { commitDocAnnot() },
+                                      }, t('docAnnotSave')),
+                                    ]),
+                                  ]))
+                                }
+                                return h('div', {
+                                  className: 'dg-docAnnotPageWrap',
+                                  key: 'page-' + index,
+                                }, [
+                                  h('img', {
+                                    className: 'dg-drawingPage',
+                                    key: 'img',
+                                    src: url,
+                                    alt: drawingPreview.title + ' · ' + String(index + 1),
+                                    draggable: false,
+                                  }),
+                                  ...boxes,
+                                ])
+                              }))
                           : h('img', {
                             className: 'dg-drawingImg',
                             key: 'img',
@@ -14647,7 +14976,12 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         ? t(drawingPreview.mode === 'pdf' ? 'docPreviewLoading' : 'drawingPreviewLoading')
                         : drawingPreview.message),
                 drawingPreview.status === 'ready'
-                  ? h('div', { className: 'dg-drawingTip', key: 'tip' }, t('drawingZoomTip'))
+                  ? h('div', { className: 'dg-drawingTip', key: 'tip' }, [
+                      docAnnotNotice !== ''
+                        ? h('span', { className: 'dg-docAnnotNotice', key: 'notice' }, docAnnotNotice)
+                        : null,
+                      docAnnotMode ? t('docAnnotHint') : t('drawingZoomTip'),
+                    ])
                   : null),
             ]),
           ])

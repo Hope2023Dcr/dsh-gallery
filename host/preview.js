@@ -18,6 +18,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { officeToPdf, OFFICE_EXTS } from './office.js'
 
 /**
  * 能出图形预览的扩展名。SKP 是 SketchUp 私有格式，没有可用的离线解析器，暂不列入。
@@ -25,7 +26,7 @@ import { fileURLToPath } from 'node:url'
  * 2026-12-03 加 .pdf：PDF 不转 SVG，而是每页渲一张 PNG（pypdfium2），
  * 原因见 renderPdf 注释 —— Electron 自带的 PDF 阅读器受 plugins 开关控制，不可靠。
  */
-export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.pdf'])
+export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'])
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const RENDER_SCRIPT = path.join(HERE, 'preview_render.py')
@@ -229,9 +230,13 @@ const PDF_SCALE_TAG = 's4'
  * （跨源 iframe 不给错误回调）。自己渲成图，成功失败都能说清楚。
  * 实测老板那份布局方案：1 页、132ms、236KB。
  */
-async function renderPdf(absPath, key, config) {
+async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey) {
   // 倍率写在文件名里：调了 PDF_RENDER_SCALE 就该重新渲，而不是继续命中旧的低清缓存。
-  const cacheFile = path.join(CACHE_DIR, key + '.pdf.' + PDF_SCALE_TAG + '.json')
+  const cacheFile = path.join(CACHE_DIR, cacheNameOverride ?? (key + '.pdf.' + PDF_SCALE_TAG + '.json'))
+  // 并发去重的 key 必须与调用方的 inflight key 区分开：
+  // renderOffice 用源文件 key 登记了自己的 job，若这里还用同一个 key，
+  // renderPdf 会拿到「外层那个还没完成的 job」并 await 它 —— 自己等自己，死锁。
+  const slot = inflightKey ?? key
   try {
     const raw = await fsp.readFile(cacheFile, 'utf8')
     const hit = JSON.parse(raw)
@@ -242,14 +247,14 @@ async function renderPdf(absPath, key, config) {
     // 没缓存，往下渲染
   }
 
-  const running = inflight.get(key)
+  const running = inflight.get(slot)
   if (running !== undefined) return running
 
   const job = (async () => {
     const py = await pickPython()
     if (py === '') return { ok: false, reason: 'no-python' }
     await fsp.mkdir(CACHE_DIR, { recursive: true })
-    const outDir = path.join(os.tmpdir(), 'dsh-gallery-pdf', key)
+    const outDir = path.join(os.tmpdir(), 'dsh-gallery-pdf', slot)
     await fsp.mkdir(outDir, { recursive: true })
     const started = Date.now()
     const { error, stdout } = await run(py, [RENDER_SCRIPT, '--pdf', absPath, outDir], {
@@ -303,6 +308,64 @@ async function renderPdf(absPath, key, config) {
     return { ok: true, kind: 'pdf', pages: payload.pages, total: payload.total, cached: false, ms: Date.now() - started }
   })()
 
+  inflight.set(slot, job)
+  try {
+    return await job
+  } finally {
+    inflight.delete(slot)
+  }
+}
+
+/**
+ * Office 文档 → PDF → 每页 PNG。
+ *
+ * 复用宿主自带的 LibreOffice Kit（app.asar.unpacked 里已装好，含 win32-x64 引擎），
+ * 不另外装 LibreOffice。转换出的 PDF 与页面图都按源文件指纹缓存，
+ * 源文件改了（指纹变）自动失效重转。
+ *
+ * @returns {{ ok: boolean, kind?: string, pages?: unknown[], total?: number, cached?: boolean, ms?: number, reason?: string }}
+ */
+async function renderOffice(absPath, key, config) {
+  const pdfCache = path.join(CACHE_DIR, key + '.office.pdf')
+  const pageCacheName = key + '.office.pdf.' + PDF_SCALE_TAG + '.json'
+
+  // 已有页面缓存（源文件指纹没变）→ 直接命中
+  try {
+    const raw = await fsp.readFile(path.join(CACHE_DIR, pageCacheName), 'utf8')
+    const hit = JSON.parse(raw)
+    if (Array.isArray(hit?.pages) && hit.pages.length > 0) {
+      return { ok: true, kind: 'pdf', pages: hit.pages, total: hit.total ?? hit.pages.length, cached: true }
+    }
+  } catch {
+    // 没缓存，往下转
+  }
+
+  const running = inflight.get(key)
+  if (running !== undefined) return running
+
+  const job = (async () => {
+    await fsp.mkdir(CACHE_DIR, { recursive: true })
+    const started = Date.now()
+
+    // 转 PDF（缓存住，后面重开同一文件不用再转）
+    let pdfPath = ''
+    try {
+      const st = await fsp.stat(pdfCache)
+      if (st.isFile() && st.size > 0) pdfPath = pdfCache
+    } catch {
+      // 没有缓存的 PDF
+    }
+    if (pdfPath === '') {
+      const converted = await officeToPdf(absPath, pdfCache)
+      if (converted === '') return { ok: false, reason: 'office-convert-failed' }
+      pdfPath = converted
+    }
+
+    // 走已有的 PDF → 每页 PNG 管线，用独立的缓存文件名（不能和真 PDF 混用）
+    const rendered = await renderPdf(pdfPath, key, config, pageCacheName, key + '.office-pdf')
+    return { ...rendered, ms: Date.now() - started }
+  })()
+
   inflight.set(key, job)
   try {
     return await job
@@ -331,6 +394,10 @@ export async function renderPreview(absPath, config) {
 
   const key = fingerprint(absPath, stat)
   if (ext === '.pdf') return renderPdf(absPath, key, config)
+  // v1.7.9：Office 文档先经宿主自带 LibreOffice Kit 转 PDF，再走同一条
+  // PDF → 每页 PNG 管线（pypdfium2）。这样 doc/docx/xls/xlsx/ppt/pptx 与 PDF
+  // 共用同一套预览层，缩放 / 拖动 / 框选批注行为完全一致。
+  if (OFFICE_EXTS.has(ext)) return renderOffice(absPath, key, config)
   if (memory.has(key)) return { ok: true, svg: memory.get(key), cached: true }
 
   const cacheFile = path.join(CACHE_DIR, key + '.svg')

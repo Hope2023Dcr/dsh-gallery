@@ -4,6 +4,44 @@
 > `1.6.9`（2026-12-02）备料完成但**从未发布**，内容已全部并入 `1.7.0`，不再单独发版。
 > npm 上的上一个公开版本是 **`1.6.8`**；本版 **`1.7.0`** 是它的直连增量。本文件保留 1.6.6 及更早条目以便对照。
 
+## v1.7.9 · Office/Excel/PDF 统一预览：放大、拖动、矩形框选批注（2026-12-04）
+
+> 本次改了 host（新增 host/office.js、preview.js），**需彻底退出 DSH（含托盘）重开**。
+
+老板反馈：① Excel / Word 预览内容不显示；② PDF 在宿主右侧栏能看，但 Ctrl+滚轮缩放、
+拖动都不方便，希望能像图片一样放大、拖动、标记。
+
+### 根因（读 app.asar 源码确认，不是猜）
+
+- **1.7.3 的 unviewable 清单列错了**：宿主 documentpreview 里其实有 office 渲染器
+  （doc/docx/ppt/pptx）和 excel 渲染器（xlsx/xls/csv/tsv），我把它们误列进
+  UNVIEWABLE_BINARY_EXTENSIONS，判定时把它们踢回插件兜底（复制路径）→ 预览空白。
+- **卡片侧另有一处**：isDocCard 只认 dxf/dwg/pdf，xlsx/docx 被当图片卡走 <img> 取图
+  （必然失败），点击又落到图片查看器。
+- **PDF 交互**：宿主 PDF 有 ZoomViewport（Ctrl+滚轮缩放），但**没有图片那套 bindImagePan**
+  拖动平移，也没有任何标记能力。
+
+### 做法：统一走插件浮层，三种格式一套交互
+
+- host 侧新增 `host/office.js`：复用**宿主自带的 LibreOffice Kit**
+  （app.asar.unpacked 里已装好，含 win32-x64 引擎），doc/xls/ppt → PDF。
+  不另外装 LibreOffice —— 宿主 office 渲染器自己也是调它。
+- PDF → Office → PDF 页面图（pypdfium2）→ 前端浮层，PDF / docx / xlsx 共用同一预览层。
+- 浮层交互：滚轮缩放（**不用按 Ctrl**）、拖动平移、双击复位、页码指示，全部沿用现成实现。
+- 新增**矩形框选批注**：浮层上加「标记」按钮 → 进入标记模式 → 左键拖框选区域 →
+  写说明 → 落盘到「待处理反馈」。坐标与落盘格式与图片批注完全一致（region 归一化），
+  Agent 侧读法不变。
+  标记模式是必须的：浮层里左键拖 = 平移，两种手势不能同时占用左键拖动。
+- 卡片缩略图同步受益：office 卡片现在显示真实内容缩略图，不再是空白类型图标。
+
+### 踩坑记录
+
+- renderOffice 与 renderPdf 都用 inflight 去重且**用了同一个 key** → renderPdf 拿到
+  外层未完成的 job 自己等自己，死锁（请求永久挂起）。已把 PDF 渲染的并发槽位拆开。
+
+验证：23 项分流/渲染断言全过、xlsx→页面图端到端实测（2382×3368，转换后 286ms）、
+578 项测试 0 败、运行副本与源码四文件 SHA1 一致。
+
 ## v1.7.7 · 修 reveal play 的 spawn EFTYPE（2026-12-04）
 
 > 本次改了 host/http.js，**需彻底退出 DSH（含托盘）重开**，Ctrl+R 不够。
