@@ -97,8 +97,10 @@ test('D3 PDF 走原生阅读器：MIME 必须是 application/pdf', () => {
 test('D4 前端：三个格式都交给文档预览接管，PDF 按页显示', () => {
   assert.ok(CLIENT.includes("ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf'"),
     'dxf / dwg / pdf 都要进文档预览')
-  assert.ok(CLIENT.includes("const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : 'svg')"),
-    'PDF 单独走一页一张图，文本类单独走 text 模式（2026-12-03 卡片真预览）')
+  // v1.8.0：多了 office 模式 —— 宿主读不了的超大 Office（>50 MB）由插件出文字，
+  // 常规大小的 Office 仍走宿主右侧栏（直指源文件、改动实时刷新）。
+  assert.ok(CLIENT.includes("const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : (isOfficeDoc ? 'office' : 'svg'))"),
+    'PDF 一页一张图，文本类 text 模式，超大 Office 走 office 模式，图纸走 svg')
   assert.ok(CLIENT.includes("r.kind === 'pdf' && Array.isArray(r.pages)"), 'PDF 取宿主渲好的每页图')
   assert.ok(CLIENT.includes("type: 'image/png'"), '每页 PNG 用 Blob 装，避免超长 data URL')
   assert.ok(CLIENT.includes("className: 'dg-drawingPages'"), '多页竖排显示')

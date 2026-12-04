@@ -10,12 +10,14 @@
  *   · docx/xlsx/pptx 都是标准 ZIP + XML，Node 自带 zlib 就能解，
  *     抽取逻辑不到两百行，零新增依赖、零安装风险。
  *
- * 只支持 OOXML（docx / xlsx / pptx）。
- * 老的二进制 Office（doc / xls / ppt）是 OLE 复合文档，格式复杂且已极少见，
- * 这里明确返回 legacy-binary，让卡片退回类型占位 —— 不假装能解析。
+ * 只支持 OOXML（docx / xlsx / pptx）的解析在这里；
+ * 老的二进制 Office（doc / xls / ppt）是 OLE 复合文档，交给 ole-text.js。
+ * 入口按文件头魔数分派 —— 扩展名不可信（「另存为 .ppt」的 pptx 很常见）。
  */
 import { promises as fsp } from 'node:fs'
 import zlib from 'node:zlib'
+/** 老版 Office（doc / xls / ppt）是 OLE 复合文档，跟 ZIP 完全是两套读法。 */
+import { extractOleText, CFB_SIGNATURE } from './ole-text.js'
 
 /** 单份文档最多抽这么多字符：卡片只看前几行，浮层也不该把几万字塞进响应体。 */
 const MAX_TEXT_CHARS = 6000
@@ -23,16 +25,20 @@ const MAX_TEXT_CHARS = 6000
 const MAX_SHEET_ROWS = 60
 const MAX_CELL_CHARS = 80
 
-const OFFICE_MIME = new Map([
-  ['.docx', 'word'],
-  ['.xlsx', 'sheet'],
-  ['.pptx', 'slide'],
-])
-const LEGACY_EXTS = new Set(['.doc', '.xls', '.ppt'])
-
 export const OFFICE_TEXT_EXTS = new Set([
   '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
 ])
+
+/**
+ * 按 ZIP 内部目录判断真实格式，而不是看扩展名。
+ * 老板手上「另存为 .ppt」的 pptx 很常见，按扩展名分派会抽不出字。
+ */
+function detectZipKind(zip) {
+  if (zip.names.some((name) => name.startsWith('word/'))) return 'docx'
+  if (zip.names.some((name) => name.startsWith('xl/'))) return 'xlsx'
+  if (zip.names.some((name) => name.startsWith('ppt/'))) return 'pptx'
+  return ''
+}
 
 /** XML 实体就地解码：`&amp;` 必须最后处理，否则 `&amp;lt;` 会被解成 `<`。 */
 function decodeEntities(text) {
@@ -84,8 +90,9 @@ function findEocd(buf) {
 /**
  * 把 zip 读成 Map<entryName, () => Buffer>。
  * 只解需要的那几个 XML，其余条目连读都不读 —— docx 里图片能占几十 MB。
+ * 导出给 office-thumb.js 复用（找 docProps/thumbnail.jpeg）。
  */
-function readZipEntries(buf) {
+export function readZipEntries(buf) {
   const eocd = findEocd(buf)
   if (eocd < 0) return null
   const count = buf.readUInt16LE(eocd + 10)
@@ -223,29 +230,61 @@ function pptxText(zip) {
  */
 export async function extractOfficeText(absPath) {
   const ext = (String(absPath).match(/\.[^.\\/]+$/)?.[0] ?? '').toLowerCase()
-  if (LEGACY_EXTS.has(ext)) return { ok: false, reason: 'legacy-binary' }
-  if (!OFFICE_MIME.has(ext)) return { ok: false, reason: 'unsupported-ext' }
+  if (!OFFICE_TEXT_EXTS.has(ext)) return { ok: false, reason: 'unsupported-ext' }
 
-  let buf
+  let stat
   try {
-    buf = await fsp.readFile(absPath)
+    stat = await fsp.stat(absPath)
   } catch {
     return { ok: false, reason: 'missing' }
   }
-  if (buf.length === 0) return { ok: false, reason: 'empty-file' }
-  if (buf.length > 120 * 1024 * 1024) return { ok: false, reason: 'too-large' }
+  if (stat.size === 0) return { ok: false, reason: 'empty-file' }
 
-  const zip = readZipEntries(buf)
-  if (zip === null) return { ok: false, reason: 'not-a-zip' }
-
-  let text = ''
+  // 先看魔数再分派 —— 扩展名不可信：老板手上常有「另存为 .ppt」的 pptx，
+  // 也有 .doc 存成 .docx 的老实话（反之亦然）。
+  let head = Buffer.alloc(8)
   try {
-    if (ext === '.docx') text = docxText(zip)
-    else if (ext === '.xlsx') text = xlsxText(zip)
-    else text = pptxText(zip)
-  } catch (error) {
-    return { ok: false, reason: 'parse-failed' }
+    const fh = await fsp.open(absPath, 'r')
+    try {
+      await fh.read(head, 0, 8, 0)
+    } finally {
+      await fh.close()
+    }
+  } catch {
+    return { ok: false, reason: 'missing' }
   }
-  if (text === '') return { ok: false, reason: 'no-text' }
-  return { ok: true, kind: 'text', text: text.slice(0, MAX_TEXT_CHARS) }
+
+  // OLE 复合文档：doc / xls / ppt 的老格式，走另一套按需读流的解析器
+  if (head.subarray(0, 8).equals(CFB_SIGNATURE)) {
+    const ole = await extractOleText(absPath)
+    if (ole.ok !== true) return ole
+    return { ok: true, kind: 'text', text: String(ole.text).slice(0, MAX_TEXT_CHARS) }
+  }
+
+  // OOXML：ZIP 容器
+  if (head[0] === 0x50 && head[1] === 0x4b) {
+    if (stat.size > 120 * 1024 * 1024) return { ok: false, reason: 'too-large' }
+    let buf
+    try {
+      buf = await fsp.readFile(absPath)
+    } catch {
+      return { ok: false, reason: 'missing' }
+    }
+    const zip = readZipEntries(buf)
+    if (zip === null) return { ok: false, reason: 'not-a-zip' }
+    const kind = detectZipKind(zip)
+    let text = ''
+    try {
+      if (kind === 'docx') text = docxText(zip)
+      else if (kind === 'xlsx') text = xlsxText(zip)
+      else if (kind === 'pptx') text = pptxText(zip)
+      else return { ok: false, reason: 'unsupported-format' }
+    } catch {
+      return { ok: false, reason: 'parse-failed' }
+    }
+    if (text === '') return { ok: false, reason: 'no-text' }
+    return { ok: true, kind: 'text', text: text.slice(0, MAX_TEXT_CHARS) }
+  }
+
+  return { ok: false, reason: 'unsupported-format' }
 }

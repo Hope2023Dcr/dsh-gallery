@@ -426,9 +426,12 @@ export async function renderPreview(absPath, config) {
 /**
  * Office 文档的文字预览（v1.8.0）。
  *
- * 与图纸 / PDF 的差别：不产出图，只产出一段纯文本，所以缓存也按文本落
- * （`<指纹>.office.txt`，与 SVG 同一个目录，pruneCache 一并清理）。
- * 实测 pptx 2686 字 / 14ms、docx 6000 字 / 1ms —— 直接读，不必再压。
+ * 只产出一段纯文本，与 md / txt 的缩略同一套呈现，缓存也按文本落
+ * （`<指纹>.office.txt`，与 SVG 同目录，pruneCache 一并清理）。
+ *
+ * 不渲染图片：PPT 首页缩略图需要调本机 PowerPoint COM，起进程、等导出、
+ * 存 JPEG，全是额外开销，而老板要的只是「卡片上能认出这份文件是什么」。
+ * 纯 Node 解 zip / OLE（host/office-text.js + host/ole-text.js）够用，零外部依赖。
  *
  * @returns {{ ok: boolean, kind?: string, text?: string, cached?: boolean, reason?: string }}
  */

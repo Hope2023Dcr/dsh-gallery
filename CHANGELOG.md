@@ -9,7 +9,7 @@
 
 ## v1.8.0 · 文件卡「看」法归位：Office 文字预览 / 定位修正 / 左键放大 / 九色分型（2026-12-04）
 
-> 改了 host（`http.js` / `preview.js` / 新增 `office-text.js`）与前端（`client.js`）。
+> 改了 host（`http.js` / `preview.js` / 新增 `office-text.js` / 新增 `ole-text.js`）与前端（`client.js`）。
 > **需彻底退出 DSH（含托盘）重开**才能生效。
 
 ### 老板的四条反馈（原话）
@@ -36,10 +36,28 @@
 - `docx` → `word/document.xml`；`</w:p>` 转换行、`<w:br/>` 转换行、`<w:tab/>` 转制表
 - `xlsx` → `sharedStrings.xml` + 第一个 worksheet，按行抽 `<c>`（支持 `t="s"` / `inlineStr` / 数值），制表符对齐
 - `pptx` → `ppt/slides/slideN.xml` **按数字排序**（不是字典序），页间空一行
-- 老二进制 `doc/xls/ppt`（OLE 复合文档）**明确返回 `legacy-binary`**，卡片退回类型占位 —— 不假装能解析
+- 老二进制 `doc/xls/ppt`（OLE 复合文档，不是 ZIP）走**另一个**解析器 `host/ole-text.js`：
+  自己读 CFB 容器（FAT / MiniFAT / 目录项）按需取流，再按 BIFF / Word 二进制格式抽文字。
+  分派**看文件头魔数不看扩展名** —— 老板手上常有「另存为 .ppt」的 pptx，反之亦然。
 
-实测：pptx 2686 字 / 14ms，docx 6000 字 / 1ms；结果按「路径 + mtime + size」落
-`~/.dsh/gallery-previews/<指纹>.office.txt`，二次 0ms。
+  实测老板那两份：195 MB 的 `.ppt` 抽出 584 字（母版 + 模板标题，够认出是什么），
+  22 KB 的 `.xls` 抽出 428 字（18 条材质对比全在）。纯 Node，零依赖，不调 Office。
+
+实测：pptx 2686 字 / 14ms，docx 6000 字 / 1ms，195 MB 的 ppt 76ms；
+结果按「路径 + mtime + size」落 `~/.dsh/gallery-previews/<指纹>.office.txt`，二次 0ms。
+
+### 明确不做的：PPT 首页缩略图
+
+老板 2026-12-04 拍板：「不搞缩略图了，并不重要的功能……如果要大费周章的渲染成图片
+再呈现就没必要了，这样还会造成更重要的改动同步功能」。
+
+试过的那条路一并记在这里，免得日后再走一遍：PPT 里没有可直接取用的首页图
+（`.ppt` 的 `\x05SummaryInformation` 只有 280 字节），要出图只能调本机
+PowerPoint COM（`Presentations.Open` → `Slides.Item(1).Export`）。实测 195 MB
+文件 1.43 秒、导出的 PNG 984 KB（换 JPG 135 KB），还要串行排队、管临时文件、
+判断 COM 是否可用。产出只是一张卡片缩略图，收益不值这个复杂度，已整体撤除。
+
+卡片上现在给的是**文字**：母版标题 + 正文前几行，一眼也能认出是哪份文件。
 
 ### 「打开所在位置」的真因（有实测证据）
 

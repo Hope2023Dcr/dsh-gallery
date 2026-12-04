@@ -11955,12 +11955,22 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const rawExt = String(item?.extension ?? '').toLowerCase()
         const ext = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
         const isTextFile = DG_TEXT_PREVIEW_EXTS.has(ext)
-        // v1.7.11（老板拍板）：Word/Excel 不再走插件浮层 —— 退回宿主原生预览，
-        // 直指源文件、源文件改动实时刷新。这里只留 PDF / 图纸 / 文本。
-        if (!isTextFile && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
+        /**
+         * v1.8.0：宿主对超大 Office（实测 195 MB 的 ppt）直接报「超过预览大小上限」，
+         * 这条路上插件自己出文字，浮层里显示正文前若干行 + 「用本机程序打开」出口。
+         * 不做首页缩略图：渲染成图要起本机 PowerPoint COM，成本大于收益。
+         */
+        const OFFICE_PREVIEW_EXTS = new Set([
+          '.ppt', '.pptx', '.pps', '.ppsx',
+          '.doc', '.docx', '.xls', '.xlsx',
+        ])
+        const isOfficeDoc = OFFICE_PREVIEW_EXTS.has(ext)
+        // v1.7.11（老板拍板）：Word/Excel 常规走宿主原生预览 —— 直指源文件、改动实时刷新。
+        // 这里只留 PDF / 图纸 / 文本，加上「宿主读不了的大文件」这条兜底。
+        if (!isTextFile && !isOfficeDoc && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
         const title = String(item?.name ?? '')
         // PDF 走 pdf 模式：host 侧已把 PDF 渲成每页 PNG，前端拿到的就是 pdf 形态（pages[]）。
-        const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : 'svg')
+        const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : (isOfficeDoc ? 'office' : 'svg'))
         /**
          * v1.8.0：把绝对路径一起存进浮层状态。
          * 图纸渲不出来时（缺 ezdxf / DWG 缺 accoreconsole），错误态里要给一个
@@ -11982,11 +11992,11 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           drawingUrlRef.current = urls
           setDrawingPreview({ ...base, status: 'ready', urls, total: Math.max(total, urls.length), message: '' })
         }
-        const pngUrlOf = (b64) => {
+        const pngUrlOf = (b64, mime) => {
           const bin = atob(String(b64 ?? ''))
           const bytes = new Uint8Array(bin.length)
           for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
-          return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+          return URL.createObjectURL(new Blob([bytes], { type: mime || 'image/png' }))
         }
         setDrawingPreview({ ...base, status: 'loading', urls: [], total: 0, message: '' })
         // 换一张图纸就回到 100%：沿用上一张的缩放/平移，会让人以为新图没画全。
@@ -11999,6 +12009,23 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         setDocAnnotNotice('')
         void (async () => {
           try {
+            if (mode === 'office') {
+              const r = await callHost('preview', {
+                path: typeof abs === 'string' && abs !== '' ? abs : item.relPath,
+              })
+              if (r?.ok !== true) {
+                setDrawingPreview({ ...base, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
+                return
+              }
+              // 只出文字：Office 浮层是「宿主读不了的大文件」的兜底，
+              // 给一段正文就够认出这份文件，不做首页渲染（老板 2026-12-04 拍板）。
+              if (r.kind === 'text' && String(r.text ?? '').trim() !== '') {
+                setDrawingPreview({ ...base, mode: 'text', status: 'ready', text: String(r.text), urls: [], total: 1, message: '' })
+                return
+              }
+              setDrawingPreview({ ...base, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
+              return
+            }
             if (mode === 'text') {
               const blob = await fetchRaw(item.relPath, new AbortController().signal)
               const text = await blob.text()
@@ -13911,6 +13938,17 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             void doOpenExternal(target)
             return
           }
+          /**
+           * v1.8.0：宿主的 Office 预览走它自己的转换服务，有大小上限
+           * （195 MB 的 ppt 实测直接报「超过预览大小上限」）。这种文件送过去
+           * 只会得到一页红字，所以超过阈值先由插件出文字，浮层里还能再
+           * 「用本机程序打开」。常规大小的 Office 仍走宿主原生 —— 直指源文件、
+           * 改动实时刷新，那才是老板要的效果。
+           */
+          const OFFICE_EXTS = new Set(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pps', 'ppsx'])
+          if (OFFICE_EXTS.has(ext) && Number(target?.size ?? 0) > 50 * 1024 * 1024) {
+            if (openDrawingPreview(abs, target)) return
+          }
           // v1.7.11（老板拍板，2026-12-04）：只给 PDF 加拖动放大，Word/Excel 不加。
           //
           // 之前 v1.7.9 把 Office/Excel 也劫持到插件浮层，代价是丢掉了宿主原生预览
@@ -15078,7 +15116,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                           : drawingPreview.message),
                       // v1.8.0：图纸渲不出来（缺 ezdxf / 缺 accoreconsole）时给一条出路。
                       // 老板要的是「点了总能看到点什么」—— 不能只留一句「无法预览」。
-                      drawingPreview.status === 'error' && drawingPreview.mode === 'svg'
+                      drawingPreview.status === 'error'
+                        && (drawingPreview.mode === 'svg' || drawingPreview.mode === 'office')
                         ? h('button', {
                             type: 'button',
                             className: 'dg-btn',
@@ -15094,7 +15133,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                                 drawingPreview.absPath,
                               )
                             },
-                          }, t('ctxOpenInCad'))
+                          }, drawingPreview.mode === 'office' ? t('ctxOpenWithApp') : t('ctxOpenInCad'))
                         : null,
                     ]),
                 drawingPreview.status === 'ready'

@@ -14,6 +14,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extractOfficeText } from '../host/office-text.js'
 import { renderOfficePreview } from '../host/preview.js'
+import { parseSharedStrings } from '../host/ole-text.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
@@ -111,22 +112,47 @@ test('F3 pptx 按页序抽文字，页间空行', async () => {
   assert.ok(r.text.includes('\n\n第二页'), '页与页之间留空行')
 })
 
-test('F4 老二进制 Office 明确拒绝，不假装能解析', async () => {
+test('F4 老二进制 Office 按魔数分派到 OLE 解析，坏文件不抛异常', async () => {
+  // .doc/.xls/.ppt 是 OLE 复合文档，走 host/ole-text.js；
+  // 分派看魔数不看扩展名 —— 老板常有「另存为 .ppt」的 pptx。
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-office-'))
   const file = path.join(dir, 'legacy.doc')
   fs.writeFileSync(file, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0]))
   const r = await extractOfficeText(file)
-  assert.equal(r.ok, false)
-  assert.equal(r.reason, 'legacy-binary')
+  assert.equal(r.ok, false, '只有 8 字节的 CFB 头解不出任何东西')
+  assert.notEqual(r.reason, 'legacy-binary', '不再「一律拒绝」老格式')
+  assert.equal(r.reason, 'unsupported-format')
 })
 
-test('F5 非 zip 的同扩展名文件返回 not-a-zip，不抛异常', async () => {
+test('F4b xls 共享字符串表：格式段/扩展段长度排在文字之前', () => {
+  // BIFF8 XLUnicodeRichExtendedString = cch → grbit → [cRun] → [cbExtRst]
+  //   → 字符 → [rgRun] → [ExtRst]。这两项放错位置，第一个串之后整张表错位
+  //   （实测老板那张 18 条材质的 xls 只读出 1 条）。
+  const parts = []
+  const push16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v, 0); parts.push(b) }
+  const push32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v, 0); parts.push(b) }
+  push32(2) // total
+  push32(2) // unique
+  // 串1：2 个字，UTF-16 且带扩展段（cbExtRst=6）
+  push16(2); parts.push(Buffer.from([0x05])); push32(6)
+  parts.push(Buffer.from('材质', 'utf16le'))
+  parts.push(Buffer.alloc(6, 0xaa)) // ExtRst
+  // 串2：3 个字，普通 UTF-16
+  push16(3); parts.push(Buffer.from([0x01]))
+  parts.push(Buffer.from('对比表', 'utf16le'))
+  const out = parseSharedStrings([Buffer.concat(parts)])
+  assert.deepEqual(out, ['材质', '对比表'])
+})
+
+test('F5 伪装扩展名的文件不抛异常，按魔数判定后拒绝', async () => {
+  // 分派看魔数：内容是纯文本的 .docx 既不是 ZIP 也不是 CFB，
+  // 结果是 unsupported-format（不是崩掉、也不是瞎读一段乱码）。
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-office-'))
   const file = path.join(dir, 'broken.docx')
   fs.writeFileSync(file, 'this is not a zip at all')
   const r = await extractOfficeText(file)
   assert.equal(r.ok, false)
-  assert.equal(r.reason, 'not-a-zip')
+  assert.equal(r.reason, 'unsupported-format')
 })
 
 test('F6 renderOfficePreview 第二次命中磁盘缓存', async () => {

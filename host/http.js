@@ -1648,15 +1648,17 @@ export function registerOpsRoute(ctx, config) {
             if (previewAbs === '') {
               return json({ ok: false, error: { code: 'not-readable', message: '文件不存在或不可读' } }, 404)
             }
-            // v1.8.0：Office 不产图，产一段文字 —— 卡片缩略图直接显示前几行，
-            // 点开仍由前端交宿主右侧栏（源文件实时刷新）。缓存与图纸同一个目录。
+            // v1.8.0：Office 走专用分支 —— 只返回一段纯文字（kind='text'），
+            // 与 md / txt 的缩略同一套呈现。不渲染首页图：那要调本机 PowerPoint
+            // COM 起进程导出，成本远大于收益（老板已明确不要缩略图）。
+            // 点开仍由前端交宿主右侧栏（源文件改动实时刷新）。缓存与图纸同一个目录。
             const previewExt = path.extname(previewAbs).toLowerCase()
             if (OFFICE_TEXT_EXTS.has(previewExt)) {
               const office = await renderOfficePreview(previewAbs)
               if (office.ok !== true) {
                 return json({
                   ok: false,
-                  error: { code: String(office.reason ?? 'office-text-failed'), message: '这份文档暂时无法读取文字' },
+                  error: { code: String(office.reason ?? 'office-text-failed'), message: '这份文档暂时无法读取' },
                 })
               }
               return json({
