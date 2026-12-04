@@ -11902,6 +11902,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        */
       const [drawingZoom, setDrawingZoom] = React.useState(1)
       const [drawingDragging, setDrawingDragging] = React.useState(false)
+      /** 图纸平移量（px）。舞台居中，正数向右/下挪。 */
+      const [drawingPan, setDrawingPan] = React.useState({ x: 0, y: 0 })
       const drawingZoomRef = React.useRef(1)
       /**
        * 待应用的缩放锚点 { ux, uy, ax, ay }：
@@ -11929,6 +11931,44 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        */
       const drawingBaseRef = React.useRef(null)
       const drawingDragRef = React.useRef(null)
+      const drawingPanRef = React.useRef({ x: 0, y: 0 })
+      const drawingStageRef = React.useRef(null)
+      /** 拖动期间挂在 window 上的 move/up，收尾时要逐个撤掉。 */
+      const drawingWinRef = React.useRef(null)
+      /** 批注模式的最新值：原生监听读 ref，避免把监听绑在状态依赖上。 */
+      const drawingDocAnnotRef = React.useRef(false)
+      /**
+       * 图纸平移（2026-12-04 晚，老板报「放大后拖动平移无效」）。
+       *
+       * 原来平移靠改 scrollLeft/scrollTop —— 那条链路要求容器真的产生滚动溢出。
+       * 实测（真机结构 + 真实鼠标事件）：溢出量一旦算不出来，拖动就只剩「抓手变了、
+       * 图一动不动」，指针捕获后的边界事件还会把拖动提前掐断。
+       * 现在直接给舞台写 transform: translate3d(px, px, 0)，与滚动、与溢出彻底脱钩；
+       * 图本身仍按倍率重新布局（矢量清晰），平移只是把这张画好的图挪个位置。
+       */
+      const clampDrawingPan = (pan, max) => ({
+        x: Math.min(max.x, Math.max(-max.x, pan.x)),
+        y: Math.min(max.y, Math.max(-max.y, pan.y)),
+      })
+      /** 舞台居中，内容比视口大多少，两侧各能挪一半。 */
+      const drawingPanLimit = (node) => {
+        const stage = drawingStageRef.current
+        const img = stage === null ? null : stage.querySelector('.dg-drawingImg')
+        if (node === null || img === null) return { x: 0, y: 0 }
+        return {
+          x: Math.max(0, (img.offsetWidth - node.clientWidth) / 2),
+          y: Math.max(0, (img.offsetHeight - node.clientHeight) / 2),
+        }
+      }
+      /** 直接写 DOM：拖动过程中不进 state，免得每个 mousemove 都重渲染整个浮层。 */
+      const applyDrawingPan = (pan) => {
+        const stage = drawingStageRef.current
+        if (stage === null) return
+        stage.style.transform = pan.x === 0 && pan.y === 0
+          ? ''
+          : 'translate3d(' + Math.round(pan.x) + 'px,' + Math.round(pan.y) + 'px,0)'
+      }
+      React.useEffect(() => { drawingDocAnnotRef.current = docAnnotMode }, [docAnnotMode])
       // 滚轮 handler 读这份 ref（读不到渲染期闭包），避免把状态对象塞进监听依赖。
       React.useEffect(() => { drawingPreviewRef.current = drawingPreview }, [drawingPreview])
       const resetDrawingView = React.useCallback(() => {
@@ -11936,6 +11976,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         drawingAnchorRef.current = null
         // 回到 100% 后重新按当时的窗口量一次 fit 尺寸（窗口可能已经变过）
         drawingBaseRef.current = null
+        // 平移一并归零：否则下次放大从偏出去的位置起步，看着像「图飘了」
+        drawingPanRef.current = { x: 0, y: 0 }
+        setDrawingPan({ x: 0, y: 0 })
         setDrawingZoom(1)
         const node = drawingBodyRef.current
         if (node !== null) {
@@ -11980,11 +12023,38 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               if (w > 0 && h > 0) drawingBaseRef.current = { w, h }
             }
           }
-          drawingAnchorRef.current = {
-            ux: (node.scrollLeft + ax) / cur,
-            uy: (node.scrollTop + ay) / cur,
-            ax,
-            ay,
+          if (drawingPreviewRef.current?.mode === 'svg') {
+            // 图纸：锚点用平移量换算（舞台居中，先减掉左/上留白再取比例位置）
+            const base = drawingBaseRef.current
+            if (base === null) {
+              drawingPanRef.current = { x: 0, y: 0 }
+              setDrawingPan({ x: 0, y: 0 })
+            } else {
+              const viewW = node.clientWidth
+              const viewH = node.clientHeight
+              const cw0 = base.w * cur
+              const ch0 = base.h * cur
+              const old = drawingPanRef.current
+              const ux = cw0 > 0 ? (ax - (viewW - cw0) / 2 - old.x) / cw0 : 0.5
+              const uy = ch0 > 0 ? (ay - (viewH - ch0) / 2 - old.y) / ch0 : 0.5
+              const cw1 = base.w * zoom
+              const ch1 = base.h * zoom
+              // 缩回 100% 时上限是 0，夹取后自然归零，不用单独判
+              const next = clampDrawingPan({
+                x: ax - (viewW - cw1) / 2 - ux * cw1,
+                y: ay - (viewH - ch1) / 2 - uy * ch1,
+              }, { x: Math.max(0, (cw1 - viewW) / 2), y: Math.max(0, (ch1 - viewH) / 2) })
+              drawingPanRef.current = next
+              setDrawingPan(next)
+            }
+            drawingAnchorRef.current = null
+          } else {
+            drawingAnchorRef.current = {
+              ux: (node.scrollLeft + ax) / cur,
+              uy: (node.scrollTop + ay) / cur,
+              ax,
+              ay,
+            }
           }
         }
         drawingZoomRef.current = zoom
@@ -14934,38 +15004,74 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       // 查看器作为覆盖层叠在网格上：网格保持挂载，滚动位置不丢
       // 用 viewer.list（打开时记录的快照），不用全局 items：
       // 分组视图下卡片来自组内文件，与当前页的扁平 items 不是同一个集合。
-      /** 图纸浮层拖动平移：只在放大后生效，左键拖动（100% 时留给点击）。 */
-      const onDrawingPointerDown = (event) => {
-        if (drawingZoomRef.current <= 1) return
-        if (event.button !== 0) return
-        // 只掐冒泡，不 preventDefault：取消 pointerdown 有可能连带吞掉 dblclick，
-        // 而放大态还要靠双击复位。原生图片拖拽已用 -webkit-user-drag:none 关掉。
-        event.stopPropagation()
-        const node = drawingBodyRef.current
-        if (node === null) return
-        drawingDragRef.current = {
-          x: event.clientX,
-          y: event.clientY,
-          sx: node.scrollLeft,
-          sy: node.scrollTop,
+      /** 结束平移：撤掉 window 级监听，把最终位置交回 state。重复调用安全。 */
+      const endDrawingDrag = React.useCallback(() => {
+        const win = drawingWinRef.current
+        if (win !== null) {
+          window.removeEventListener('pointermove', win.move, true)
+          window.removeEventListener('pointerup', win.up, true)
+          window.removeEventListener('pointercancel', win.up, true)
+          drawingWinRef.current = null
         }
-        try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
-        setDrawingDragging(true)
-      }
-      const onDrawingPointerMove = (event) => {
-        const drag = drawingDragRef.current
-        if (drag === null) return
-        const node = drawingBodyRef.current
-        if (node === null) return
-        // 拖动就是在拖滚动条：内容比容器大多少就滚多少，边界由浏览器管
-        node.scrollLeft = drag.sx - (event.clientX - drag.x)
-        node.scrollTop = drag.sy - (event.clientY - drag.y)
-      }
-      const endDrawingDrag = () => {
         if (drawingDragRef.current === null) return
         drawingDragRef.current = null
         setDrawingDragging(false)
-      }
+        setDrawingPan(drawingPanRef.current)
+      }, [])
+      /**
+       * 平移的「按下」挂在浮层根节点上（原生监听 + capture），和滚轮同一条路子。
+       *
+       * 不再用 React 的 onPointerDown/onPointerMove/onPointerLeave：
+       * ① 那套要求事件能一路冒泡到 React 根节点，宿主里任何一层拦一下就没有然后了；
+       * ② 指针捕获之后浏览器会补边界事件，onPointerLeave 一触发就把拖动收尾，
+       *    表现正是「拖一下就没反应」。
+       * 现在 move/up 全部挂 window（capture）：指针拖到浮层外面、拖到标题栏上都照样跟手。
+       */
+      React.useEffect(() => {
+        if (drawingPreview === null || drawingPreview.status !== 'ready') return undefined
+        const layer = drawingLayerRef.current
+        if (layer === null) return undefined
+        const onDown = (event) => {
+          if (drawingDocAnnotRef.current) return // 批注模式走 React 那套
+          if (drawingPreviewRef.current?.mode !== 'svg') return
+          if (drawingZoomRef.current <= 1) return // 100% 时左键留给双击放大
+          if (event.button !== 0) return
+          const node = drawingBodyRef.current
+          if (node === null) return
+          // 只掐冒泡，不 preventDefault：取消 pointerdown 可能连带吞掉 dblclick，
+          // 而放大态还要靠双击复位。原生图片拖拽已由 -webkit-user-drag:none 关掉。
+          event.stopPropagation()
+          endDrawingDrag()
+          drawingDragRef.current = {
+            x: event.clientX,
+            y: event.clientY,
+            px: drawingPanRef.current.x,
+            py: drawingPanRef.current.y,
+            max: drawingPanLimit(node),
+          }
+          setDrawingDragging(true)
+          const move = (ev) => {
+            const drag = drawingDragRef.current
+            if (drag === null) return
+            const next = clampDrawingPan({
+              x: drag.px + (ev.clientX - drag.x),
+              y: drag.py + (ev.clientY - drag.y),
+            }, drag.max)
+            drawingPanRef.current = next
+            applyDrawingPan(next)
+          }
+          const up = () => endDrawingDrag()
+          drawingWinRef.current = { move, up }
+          window.addEventListener('pointermove', move, true)
+          window.addEventListener('pointerup', up, true)
+          window.addEventListener('pointercancel', up, true)
+        }
+        layer.addEventListener('pointerdown', onDown, true)
+        return () => {
+          layer.removeEventListener('pointerdown', onDown, true)
+          endDrawingDrag()
+        }
+      }, [drawingPreview, endDrawingDrag])
       /** 双击：放大态回 100%；100% 时以光标为中心放大到 2 倍。 */
       const onDrawingDoubleClick = (event) => {
         const node = drawingBodyRef.current
@@ -15071,41 +15177,39 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 ref: drawingBodyRef,
                 'data-gallery-drawing-zoom': drawingZoom,
                 style: {
-                  // 始终可滚：放大是靠内容尺寸变大实现的，滚动就是平移
-                  overflow: 'auto',
-                  // 100% 时居中好看；放大后必须从左上角起排，否则 flex 居中会让
-                  // 图的左/上边缘滚不到（经典 flex + overflow 塌陷）。
-                  alignItems: drawingZoom > 1 ? 'flex-start' : 'center',
-                  justifyContent: drawingZoom > 1 ? 'flex-start' : 'center',
+                  // 图纸用 transform 平移，不需要滚动条（有滚动条反而会和拖动手势打架）；
+                  // PDF / 文本仍靠滚动看内容。
+                  overflow: drawingPreview.mode === 'svg' ? 'hidden' : 'auto',
+                  // 图纸始终居中：平移上限按「内容超出视口的一半」双向夹取，居中才算得准。
+                  // 其余形态放大后从左上角起排，否则 flex 居中会让左/上边缘滚不到。
+                  alignItems: drawingPreview.mode === 'svg' || drawingZoom <= 1 ? 'center' : 'flex-start',
+                  justifyContent: drawingPreview.mode === 'svg' || drawingZoom <= 1 ? 'center' : 'flex-start',
                   cursor: drawingZoom > 1 ? (drawingDragging ? 'grabbing' : 'grab') : 'default',
                   touchAction: 'none',
                 },
-                onPointerDown: drawingPreview.status === 'ready'
-                  ? (docAnnotMode ? onDocAnnotPointerDown : onDrawingPointerDown)
-                  : undefined,
-                onPointerMove: drawingPreview.status === 'ready'
-                  ? (docAnnotMode ? onDocAnnotPointerMove : onDrawingPointerMove)
-                  : undefined,
-                onPointerUp: drawingPreview.status === 'ready'
-                  ? (docAnnotMode ? onDocAnnotPointerUp : endDrawingDrag)
-                  : undefined,
-                onPointerLeave: drawingPreview.status === 'ready'
-                  ? (docAnnotMode ? onDocAnnotPointerUp : endDrawingDrag)
-                  : undefined,
-                onPointerCancel: drawingPreview.status === 'ready'
-                  ? (docAnnotMode ? onDocAnnotPointerUp : endDrawingDrag)
-                  : undefined,
+                // 拖动的按下/移动由上面那个原生监听处理；这里只留批注模式与双击复位。
+                onPointerDown: drawingPreview.status === 'ready' && docAnnotMode ? onDocAnnotPointerDown : undefined,
+                onPointerMove: drawingPreview.status === 'ready' && docAnnotMode ? onDocAnnotPointerMove : undefined,
+                onPointerUp: drawingPreview.status === 'ready' && docAnnotMode ? onDocAnnotPointerUp : undefined,
+                onPointerCancel: drawingPreview.status === 'ready' && docAnnotMode ? onDocAnnotPointerUp : undefined,
                 onDoubleClick: drawingPreview.status === 'ready' ? onDrawingDoubleClick : undefined,
               },
                 drawingPreview.status === 'ready'
                   ? h('div', {
                       className: 'dg-drawingStage',
                       key: 'stage',
+                      ref: drawingStageRef,
                       style:
                         // 图纸放大后：舞台不再按百分比胀，交给 img 的 px 尺寸自己撑开
-                        //（百分比高度在宿主里没解析成功过，见 drawingBaseRef 的注释）。
+                        //（百分比高度在宿主里没解析成功过，见 drawingBaseRef 的注释），
+                        // 平移量直接写成 transform，拖动时只改这一个属性。
                         drawingPreview.mode === 'svg' && drawingZoom > 1 && drawingBaseRef.current !== null
-                          ? { width: 'auto', height: 'auto' }
+                          ? {
+                              width: 'auto', height: 'auto',
+                              ...(drawingPan.x === 0 && drawingPan.y === 0
+                                ? {}
+                                : { transform: 'translate3d(' + Math.round(drawingPan.x) + 'px,' + Math.round(drawingPan.y) + 'px,0)' }),
+                            }
                           : {
                               // 放大 = 把布局尺寸按倍率胀大，浏览器按新尺寸重新绘制矢量内容。
                               // 不用 transform：那是把光栅化结果拉大，倍数一高线条就成块。

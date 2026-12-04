@@ -169,21 +169,24 @@ test('D7 滚轮以光标为不动点缩放', () => {
   assert.ok(CLIENT.includes('const factor = delta > 0 ? 1 / 1.18 : 1.18'))
 
   // 2026-12-04：量 fit 尺寸的三级兜底让函数变长，切片窗口跟着放宽
-  const zoomTo = sliceFrom('const zoomDrawingTo', 2600)
+  // 2026-12-04：图纸平移那条分支让函数又长了一截，切片窗口继续放宽
+  const zoomTo = sliceFrom('const zoomDrawingTo', 4200)
   assert.ok(zoomTo.includes('ux: (node.scrollLeft + ax) / cur'), '按当前倍率反推内容坐标，锚点才不会偏')
   assert.ok(zoomTo.includes('Math.min(DRAWING_MAX_ZOOM, Math.max(1, target))'), '下限 1 倍，上限封顶')
   assert.ok(zoomTo.includes('setDrawingZoom(zoom)'), '倍率要推给 React，否则画面不动')
   assert.ok(!/setDrawingZoom\(\s*\(/.test(zoomTo), '别在 setState updater 里碰 DOM，严格模式会跑两遍')
 })
 
-test('D8 放大后可拖动平移（拖的是滚动条），双击复位', () => {
-  assert.ok(CLIENT.includes('const onDrawingPointerDown = (event) =>'))
+test('D8 放大后可拖动平移（transform），双击复位', () => {
+  // 2026-12-04：平移从「拖滚动条」改成「写 transform」——
+  // 滚动那条路要求容器真产生溢出，宿主里溢出算不出来就变成「抓手变了、图不动」。
+  assert.ok(CLIENT.includes("layer.addEventListener('pointerdown', onDown, true)"),
+    '按下挂在浮层根节点上，原生 capture，不依赖 React 合成事件')
+  assert.ok(CLIENT.includes("window.addEventListener('pointermove', move, true)"),
+    'move 挂 window：拖出浮层也跟手')
   assert.ok(CLIENT.includes('if (drawingZoomRef.current <= 1) return'),
     '100% 时不接管指针，否则点一下就被当成拖动')
-  assert.ok(CLIENT.includes('setPointerCapture(event.pointerId)'), '拖出容器也要跟手')
-  assert.ok(CLIENT.includes('node.scrollLeft = drag.sx - (event.clientX - drag.x)'),
-    '放大靠布局尺寸，所以平移就是拖滚动')
-  assert.ok(CLIENT.includes('const onDrawingPointerMove = (event) =>'))
+  assert.ok(CLIENT.includes('stage.style.transform'), '平移直接写舞台的 transform')
   assert.ok(CLIENT.includes('const onDrawingDoubleClick = (event) =>'))
   assert.ok(CLIENT.includes('if (drawingZoomRef.current > 1) { resetDrawingView(); return }'),
     '双击在放大态回 100%')
@@ -236,8 +239,12 @@ function loadZoomDrawingTo() {
   const body = { scrollLeft: 0, scrollTop: 0, querySelector: () => null }
   const fn = new Function(
     'React', 'DRAWING_MAX_ZOOM', 'drawingZoomRef', 'drawingAnchorRef', 'drawingBodyRef', 'drawingBaseRef', 'setDrawingZoom',
+    'clampDrawingPan', 'drawingPanRef', 'setDrawingPan', 'drawingPreviewRef',
     `${block}; return zoomDrawingTo;`,
-  )(fakeReact, 20, zoomRef, anchorRef, { current: body }, baseRef, () => {})
+  )(fakeReact, 20, zoomRef, anchorRef, { current: body }, baseRef, () => {},
+    (pan, max) => pan, { current: { x: 0, y: 0 } }, () => {},
+    // 这里测的是 PDF / 文本那条滚动锚点：图纸走 transform 平移，另见 drawing-pan-transform.test.mjs
+    { current: { mode: 'pdf', status: 'ready' } })
   return {
     zoomDrawingTo: fn,
     body,
@@ -295,8 +302,8 @@ test('D12 放大靠布局尺寸，不靠 CSS transform', () => {
   assert.ok(CLIENT.includes(": { height: (drawingZoom * 100) + '%' }"), '单图高度同步撑开')
   assert.ok(!/scale\(\$\{drawingZoom/.test(CLIENT), '不能再用 transform: scale 拉伸')
   assert.ok(!CLIENT.includes('translate(${drawingView'), '旧的 transform 平移实现应彻底移除')
-  assert.ok(CLIENT.includes("alignItems: drawingZoom > 1 ? 'flex-start' : 'center'"),
-    '放大后从左上起排，否则 flex 居中会让左/上边缘滚不到')
+  assert.ok(CLIENT.includes("alignItems: drawingPreview.mode === 'svg' || drawingZoom <= 1 ? 'center' : 'flex-start'"),
+    '图纸始终居中（平移上限按「超出的那一半」算）；PDF / 文本放大后从左上起排，否则左/上边缘滚不到')
   assert.ok(CLIENT.includes('React.useLayoutEffect'), '滚动校正要在布局阶段做，否则会闪一帧')
   // 上限要够：A0 图纸适应窗口后是 1:35，八倍根本看不清标注
   assert.ok(/DRAWING_MAX_ZOOM = (\d+)/.test(CLIENT))
