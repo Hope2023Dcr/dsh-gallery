@@ -49,17 +49,18 @@ const AUDIO_EXTS = ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.o
  * 只用于配色，不参与筛选/统计；未列出的扩展名归 other。
  */
 const DG_FTYPE_BY_EXT = new Map([
-  ['.md', 'doc'], ['.markdown', 'doc'], ['.txt', 'doc'], ['.rtf', 'doc'],
+  ['.md', 'doc'], ['.markdown', 'doc'],
   ['.doc', 'doc'], ['.docx', 'doc'],
-  // 纯文本的脚本（AutoCAD .scr、AutoLISP .lsp、Basic .bas）按文档处理：
-  // 它们能走文本预览，名称也用文档蓝，比归到「其他灰」更好认。
-  ['.scr', 'doc'], ['.lsp', 'doc'], ['.bas', 'doc'],
+  // 2026-12-04：纯文本单独一类（橙），与 Markdown（蓝）区分开 ——
+  // 老板要「不同类型文件用不同底色」，md/txt 都染蓝就白分了。
+  ['.txt', 'text'], ['.rtf', 'text'],
+  ['.scr', 'text'], ['.lsp', 'text'], ['.bas', 'text'],
   ['.csv', 'sheet'], ['.tsv', 'sheet'], ['.xls', 'sheet'], ['.xlsx', 'sheet'],
   ['.pdf', 'pdf'],
   ['.dxf', 'drawing'], ['.dwg', 'drawing'], ['.skp', 'drawing'],
 ])
 
-/** 由扩展名得到格式分类键（doc/sheet/pdf/drawing/video/audio/other）。 */
+/** 由扩展名得到格式分类键（doc/text/sheet/pdf/drawing/video/audio/other）。 */
 function ftypeOfExt(ext) {
   const e = String(ext ?? '').toLowerCase()
   const dotted = e === '' ? '' : (e.startsWith('.') ? e : '.' + e)
@@ -3093,13 +3094,12 @@ async function encodeMaskPngBytes(imageData, width, height) {
   font-size: 12.5px;
   font-weight: 600;
   line-height: 1.5;
-  /* 格式色 62% + 正文色：亮色主题自动压深、暗色主题自动提亮，不用写两套 */
-  color: color-mix(in srgb, var(--dg-ftype, #7b8494) 62%, var(--dsw-alias-label-primary, currentColor));
-  background: color-mix(in srgb, var(--dg-ftype, #7b8494) 14%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #7b8494) 18%, transparent);
+  /* 格式色 70% + 正文色：整行已铺淡底，这里只加强文字对比 */
+  color: color-mix(in srgb, var(--dg-ftype, #7b8494) 70%, var(--dsw-alias-label-primary, currentColor));
 }
 /* 格式配色：只改 --dg-ftype 一个变量，底色/文字自动跟着走 */
 .dg-name--file[data-gallery-ftype="doc"]     { --dg-ftype: #4c8dff; }
+.dg-name--file[data-gallery-ftype="text"]    { --dg-ftype: #e08a2e; }
 .dg-name--file[data-gallery-ftype="sheet"]   { --dg-ftype: #12a594; }
 .dg-name--file[data-gallery-ftype="pdf"]     { --dg-ftype: #e0544e; }
 .dg-name--file[data-gallery-ftype="drawing"] { --dg-ftype: #e08a2e; }
@@ -3113,6 +3113,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
    格式色变量改成「谁带 data-gallery-ftype 谁就定义」——徽标与名称是兄弟节点，
    不能只挂在名称上，否则徽标拿不到颜色。 */
 [data-gallery-ftype="doc"]     { --dg-ftype: #4c8dff; }
+[data-gallery-ftype="text"]    { --dg-ftype: #e08a2e; }
 [data-gallery-ftype="sheet"]   { --dg-ftype: #12a594; }
 [data-gallery-ftype="pdf"]     { --dg-ftype: #e0544e; }
 [data-gallery-ftype="drawing"] { --dg-ftype: #e08a2e; }
@@ -3124,8 +3125,15 @@ async function encodeMaskPngBytes(imageData, width, height) {
 /* 文件预览不必是正方形：4:3 够放一段正文，卡片整体也不会太高 */
 .dg-thumb--file { aspect-ratio: 4 / 3; }
 .dg-card[data-gallery-filecard="1"] { cursor: pointer; }
-/* 文件卡的名称行：类型徽标 + 淡底名称，徽标固定不压缩，名称负责省略 */
-.dg-nameRow { display: flex; align-items: center; gap: 5px; min-width: 0; }
+/* 2026-12-04 老板反馈：文件名只有小段淡底，色块面积太小不易识别。
+   改成整行（类型徽标 + 文件名）铺同一格式色的底色，一眼就能按颜色认出格式。 */
+.dg-nameRow {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--dg-ftype, #7b8494) 20%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dg-ftype, #7b8494) 30%, transparent);
+}
 .dg-nameRow .dg-name--file { flex: 0 1 auto; min-width: 0; }
 .dg-ftBadge {
   flex: 0 0 auto;
@@ -15549,6 +15557,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       apply(ctx) {
         ctxRef.current = ctx
         ctx.effect(() => () => { ctxRef.current = null }, 'dsh-gallery: context handle')
+        // v1.7.4：诊断期往 body 插过黄条 div，代码清了但已插入的节点不会自动消失，
+        // 热重载/Ctrl+R 有时不拆它。插件加载时主动清一次残留。
+        ctx.effect(() => {
+          try {
+            const stale = document.getElementById('__dg-diag')
+            if (stale !== null) stale.remove()
+          } catch (error) { /* 无 DOM 环境忽略 */ }
+        }, 'dsh-gallery: clear stale debug bar')
         const t = ctx.locale.bind(NS)
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-gallery: dictionaries')
 
