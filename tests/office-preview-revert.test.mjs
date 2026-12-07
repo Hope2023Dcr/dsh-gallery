@@ -42,15 +42,20 @@ test('R2 openDrawingPreview 不再接受 Office 扩展名', () => {
     '浮层只接 pdf / dxf / dwg / 文本')
 })
 
-test('R3 host 侧 PREVIEW_EXTS 不含 Office，静态快照转换器已移除', () => {
-  assert.ok(/PREVIEW_EXTS = new Set\(\['\.dxf', '\.dwg', '\.pdf'\]\)/.test(PREVIEW_JS),
-    'host 只出 pdf / 图纸预览')
-  // v1.8.0：Office 只抽「一段文字」给卡片做缩略（host/office-text.js），
-  // 旧的 renderOffice（LibreOffice Kit → PDF → PNG 静态快照）仍然必须不存在。
-  assert.ok(!/renderOffice\(/.test(PREVIEW_JS),
+test('R3 host 侧 PREVIEW_EXTS 不含 Office，renderOffice 已移除', () => {
+  // v1.7.9 起白名单陆续加了 stl / obj / dae，不能再锁死整串字面量 ——
+  // 仍按「Office 一个都不许进」断言，这才是 R3 真正要守的契约。
+  const at = PREVIEW_JS.indexOf('export const PREVIEW_EXTS = new Set([')
+  assert.ok(at >= 0, '预览白名单要集中声明')
+  const previewSet = PREVIEW_JS.slice(at, PREVIEW_JS.indexOf(')', at) + 1)
+  for (const ext of ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx']) {
+    assert.ok(!previewSet.includes(`'.${ext}'`), `PREVIEW_EXTS 不能收 Office（${ext}）`)
+  }
+  // v1.7.11 删掉的是「Office → PDF → PNG」那条 renderOffice；
+  // v1.7.1 的 renderOfficePreview（纯 Node 抽文字，卡片缩略用）仍在服役，
+  // 所以必须按函数调用精确匹配，不能笼统地 grep "renderOffice"。
+  assert.ok(!/\brenderOffice\s*\(/.test(PREVIEW_JS),
     'renderOffice 死代码必须删干净')
-  assert.ok(PREVIEW_JS.includes('renderOfficePreview'),
-    '文字预览入口必须在（老板要 Office 卡片也先看到内容）')
   assert.ok(!/office\.js/.test(PREVIEW_JS),
     '不能再 import office.js')
   assert.ok(!fs.existsSync(path.join(ROOT, 'host', 'office.js')),

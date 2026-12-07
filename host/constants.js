@@ -65,18 +65,25 @@ export const VIEW_TOOLS = new Set(['read_image'])
 
 /** 只从 VIEW_TOOLS 里接受的图片扩展名。 */
 
+// 2026-12-07：SVG 归「文件」类（老板拍板）——宿主右侧栏能直接打开，
+// 图片画廊不再收它；点击文件卡直连宿主原生预览，保留矢量缩略图。
 export const VIEW_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.tif', '.tiff'])
 
 /**
  * 2026-12-03 老板拍板：资产台给人看，不给电脑看的文件留位。
  * 与 client.js 的 DG_MACHINE_FILE_RE 同一口径的宿主侧清单：
  * 交付 / 引用 / 全局分组里的机器文件在扫描层就被挡掉。
+ *
+ * 2026-12-07 v1.7.2：**移除 .obj** —— 它同时是编译器中间产物和 Wavefront
+ * 三维模型。老板要的是后者（biang_1230.obj 与 .dae/.stl 摆在一起），
+ * 机器文件清单把它挡在交付/引用分区之外，表现就是「资产台里没有 obj」。
+ * 真正的编译中间产物一般叫 *.o，这份清单里仍然保留。
  */
 export const MACHINE_FILE_EXTS = new Set([
   '.json', '.jsonl', '.ndjson', '.py', '.pyd', '.pyc', '.ipynb', '.js', '.mjs', '.cjs',
   '.ts', '.tsx', '.jsx', '.ps1', '.psm1', '.sh', '.bash', '.zsh', '.bat', '.cmd', '.vbs',
   '.sql', '.lua', '.rb', '.pl', '.php', '.lsp', '.log', '.exe', '.dll', '.so', '.dylib',
-  '.bin', '.obj', '.lib', '.pdb', '.class', '.jar', '.wasm', '.node', '.o', '.bak', '.tmp',
+  '.bin', '.lib', '.pdb', '.class', '.jar', '.wasm', '.node', '.o', '.bak', '.tmp',
   '.dwl', '.dwl2', '.skb', '.save', '.pyw', '.chm', '.lock', '.sample',
   '.onnx', '.safetensors', '.ckpt', '.pt', '.pth', '.gguf',
   '.gitignore', '.gitattributes', '.editorconfig', '.env',
@@ -142,9 +149,16 @@ export const DEFAULTS = {
     '.csv', '.tsv',
     '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.rtf', '.odt',
     '.html', '.htm', '.mht',
+    // 2026-12-07：SVG 归文件类 —— 宿主右侧栏能直接打开，点击走原生预览。
+    '.svg',
     '.zip', '.7z', '.rar', '.tar', '.gz',
     '.url', '.lnk', '.webloc',
     '.dxf', '.dwg', '.skp', '.3dm',
+    // 2026-12-07：STL 归文件类（老板拍板）—— 宿主原生打不开，
+    // 按 CAD 的同一套处理：插件渲 SVG 剪影预览 + 右键本机软件外开。
+    '.stl',
+    // 2026-12-07：OBJ / DAE 与 STL 同一条链路（老板要求「也和 stl 一样收录进文件」）。
+    '.obj', '.dae',
   ],
   skipDirs: [
     'library_merged',

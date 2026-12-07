@@ -167,7 +167,11 @@ test('缓存文件损坏 / 版本不符：优雅回退，不抛错且能自愈�
   assert.equal(c.reads, 1, '坏缓存要回退到正常解析')
   assert.equal(idx.size, 1)
   const raw = JSON.parse(readFileSync(cacheFile, 'utf8'))
-  assert.equal(raw.v, 3, '要自愈重写成合法缓存（v3 证据尺与会话视图对齐）')
+  // 版本随证据规则升级（2026-12-07 已到 v6），测试从源码读当前版本，避免每次改规则都改断言。
+  const source = readFileSync(new URL('../host/session-index.js', import.meta.url), 'utf8')
+  const currentVersion = Number(/const DISK_CACHE_VERSION = (\d+)/.exec(source)?.[1] ?? 0)
+  assert.ok(currentVersion > 0)
+  assert.equal(raw.v, currentVersion, '要自愈重写成当前合法缓存版本')
   assert.equal(raw.entries.length, 1)
 
   // 版本不符同样作废

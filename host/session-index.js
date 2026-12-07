@@ -49,7 +49,14 @@ let indexRootsKey = ''
  * - 缓存文件绝不放扫描根内，否则下次刷新会把它自己扫成资产。
  */
 // 2026-12-03 v2/v3：entry 新增 outsideProduced（v3 放宽证据尺与会话视图对齐），旧缓存必须重建
-const DISK_CACHE_VERSION = 3
+// 2026-12-07 v4：SVG 纳入图片白名单，且新增「裸 SVG 文件名 → 会话工作目录」证据；
+// 旧缓存里的 outsideProduced 不含这些文件，必须整体重建，否则改完重启还是看不到。
+// v5：证据提取下沉到 extractAssetInfo（cd + 裸 SVG），索引同样要重建一次。
+// v6：write 脚本正文里的裸 SVG 名也纳入证据，再重建一次。
+// v7：SVG 从图片类改归文件类（mediaType 由 VIEW_IMAGE_EXTS 判定），缓存里的
+// 旧 mediaType='image' 会让交付/引用分区把它塞回图片视图，必须重建。
+// v8：OBJ / DAE 纳入文件白名单（与 STL 同等），旧索引里根本没有这两类条目。
+const DISK_CACHE_VERSION = 8
 
 /** 缓存文件路径：设置文件同目录（DSH_HOME 下）。 */
 export function sessionIndexCacheFileFor(settingsFile) {

@@ -27,12 +27,16 @@ const MEDIA_ROUTE = '/api/dsh-gallery/media'
  * 交付 / 引用分区（产出根外）不走 host 扩展名白名单，这里按黑名单再挡一道：
  * 代码 / 脚本 / 二进制 / 模型权重 / 各类锁文件与临时文件一律不进面板。
  */
-const DG_MACHINE_FILE_RE = /\.(json|jsonl|ndjson|py|pyd|pyc|ipynb|js|mjs|cjs|ts|tsx|jsx|ps1|psm1|sh|bash|zsh|bat|cmd|vbs|sql|lua|rb|pl|php|lsp|log|exe|dll|so|dylib|bin|obj|lib|pdb|class|jar|wasm|node|o|bak|tmp|dwl|dwl2|skb|sample|lock|save|pyw|chm|onnx|safetensors|ckpt|pt|pth|gguf|gitignore|gitattributes|editorconfig|env|yaml|yml|xml|toml|ini|cfg|conf|config|plist|properties|reg|inf|dat|nupkg|packlist|gitmodules|babelrc|eslintrc|prettierrc)$/
+// 2026-12-07 v1.7.2：正则里**去掉 obj** —— 与 Host 的 MACHINE_FILE_EXTS 同一口径。
+// .obj 是 Wavefront 三维模型（老板的 biang_1230.obj），不是编译中间产物
+// （那类文件叫 .o，仍在清单里）。前端这层原本会把 obj 从交付/引用清单里滤掉，
+// 于是「资产台扫到了但列表里没有」。
+const DG_MACHINE_FILE_RE = /\.(json|jsonl|ndjson|py|pyd|pyc|ipynb|js|mjs|cjs|ts|tsx|jsx|ps1|psm1|sh|bash|zsh|bat|cmd|vbs|sql|lua|rb|pl|php|lsp|log|exe|dll|so|dylib|bin|lib|pdb|class|jar|wasm|node|o|bak|tmp|dwl|dwl2|skb|sample|lock|save|pyw|chm|onnx|safetensors|ckpt|pt|pth|gguf|gitignore|gitattributes|editorconfig|env|yaml|yml|xml|toml|ini|cfg|conf|config|plist|properties|reg|inf|dat|nupkg|packlist|gitmodules|babelrc|eslintrc|prettierrc)$/
 /** 文本类扩展名：卡片显示内容片段，点击打开文本浮层（2026-12-03）。 */
 const DG_TEXT_PREVIEW_EXTS = new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', '.html', '.htm', '.scr', '.lsp', '.bas'])
 
 /**
- * Office 文档扩展名：走插件自己的文档浮层（v1.7.9）。
+ * Office 文档扩展名：走插件自己的文档浮层（v1.7.2）。
  *
  * 宿主原生确实有 office / excel 渲染器（也认这些扩展名），但那边是 canvas 只读渲染，
  * 没有插件的框选批注层，而图片查看器有。老板要求 office / excel / pdf 三者
@@ -43,8 +47,11 @@ const DG_TEXT_PREVIEW_EXTS = new Set(['.md', '.markdown', '.txt', '.csv', '.tsv'
  */
 const DG_OFFICE_EXTS = new Set(['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'])
 
-/** 图片扩展名（缩略图/查看器/原图模式共用）。 */
-const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']
+/** 图片扩展名（缩略图/查看器/原图模式共用）。
+ * 2026-12-07：SVG 仍留在表里，仅为了矢量缩略图能按 <img> 渲染；
+ * 但老板拍板它归「文件」类、点击走宿主原生右侧栏 —— 卡片层用 isSvgCard
+ * 把它排除出图片卡/图片查看器，见下方 isImageCard / isImageItem。 */
+const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg']
 
 /** 视频扩展名（与 Host 的 VIDEO_EXTS 保持一致）。 */
 const VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.ogv']
@@ -73,8 +80,21 @@ const DG_FTYPE_BY_EXT = new Map([
   // 办公格式必须一眼分得清，挤在同一个蓝里等于没分。
   ['.ppt', 'ppt'], ['.pptx', 'ppt'], ['.pps', 'ppt'], ['.ppsx', 'ppt'],
   ['.pdf', 'pdf'],
-  ['.dxf', 'drawing'], ['.dwg', 'drawing'], ['.skp', 'drawing'],
+  // 2026-12-07：STL 与 CAD 同色（图纸类）—— 老板要求「按 CAD 文件的方式处理」。
+  // v1.7.2：OBJ / DAE 跟进，同样是三维模型 → 图纸色。
+  ['.dxf', 'drawing'], ['.dwg', 'drawing'], ['.stl', 'drawing'],
+  ['.obj', 'drawing'], ['.dae', 'drawing'], ['.skp', 'drawing'],
 ])
+
+/**
+ * v1.7.2：三维网格格式（STL / OBJ / DAE）。
+ *
+ * 三者走完全相同的链路：文件画廊收录 → 宿主 preview op 出 SVG 剪影 →
+ * 点击进插件浮层 → 右键「用本机程序打开」。宿主原生都打不开，
+ * 所以不能交给 openNativePreview，也不能落到图片查看器。
+ * 集中成一个集合，避免各处再散落 `ext === 'stl'` 的硬编码。
+ */
+const DG_MESH_EXTS = new Set(['.stl', '.obj', '.dae'])
 
 /** 由扩展名得到格式分类键（doc/text/sheet/pdf/drawing/video/audio/other）。 */
 function ftypeOfExt(ext) {
@@ -84,6 +104,37 @@ function ftypeOfExt(ext) {
   if (VIDEO_EXTS.includes(dotted)) return 'video'
   if (AUDIO_EXTS.includes(dotted)) return 'audio'
   return 'other'
+}
+
+/**
+ * v1.7.2：不可预览文件的「大号扩展名 + 中文类型名」占位。
+ * 老板反馈 zip 卡片一片空白（其实是破图 <img>），要求「显示大大的扩展名，
+ * 例如『zip 压缩文件』」。只列常见格式，未知的退回 t('fileKindGeneric')。
+ */
+const DG_FILEKIND_ZH = new Map([
+  ['zip', '压缩文件'], ['rar', '压缩文件'], ['7z', '压缩文件'], ['tar', '压缩文件'],
+  ['gz', '压缩文件'], ['bz2', '压缩文件'], ['xz', '压缩文件'], ['zst', '压缩文件'],
+  ['exe', '可执行程序'], ['msi', '安装程序'], ['app', '应用程序'], ['dmg', '安装镜像'],
+  ['psd', 'Photoshop 文件'], ['ai', 'Illustrator 文件'], ['skp', 'SketchUp 模型'],
+  ['dwg', 'CAD 图纸'], ['dxf', 'CAD 图纸'], ['stl', '三维模型'], ['obj', '三维模型'],
+  ['dae', '三维模型'], ['fbx', '三维模型'],
+  ['dll', '动态链接库'], ['pyd', 'Python 扩展'], ['so', '动态链接库'],
+  ['json', '数据文件'], ['xml', '数据文件'], ['yaml', '配置文件'], ['yml', '配置文件'],
+  ['toml', '配置文件'], ['ini', '配置文件'], ['py', '脚本文件'], ['js', '脚本文件'],
+])
+const DG_FILEKIND_EN = new Map([
+  ['zip', 'Archive'], ['rar', 'Archive'], ['7z', 'Archive'], ['tar', 'Archive'],
+  ['gz', 'Archive'], ['bz2', 'Archive'], ['xz', 'Archive'], ['zst', 'Archive'],
+  ['exe', 'Executable'], ['msi', 'Installer'], ['app', 'Application'], ['dmg', 'Disk image'],
+  ['psd', 'Photoshop file'], ['ai', 'Illustrator file'], ['skp', 'SketchUp model'],
+  ['dwg', 'CAD drawing'], ['dxf', 'CAD drawing'], ['stl', '3D model'], ['obj', '3D model'],
+  ['dae', '3D model'], ['fbx', '3D model'],
+  ['dll', 'Library'], ['pyd', 'Python extension'], ['so', 'Library'],
+])
+function fileKindName(ext, lang) {
+  const e = String(ext ?? '').toLowerCase().replace(/^\./, '')
+  const table = lang === 'en' ? DG_FILEKIND_EN : DG_FILEKIND_ZH
+  return table.get(e) ?? (lang === 'en' ? 'File' : '文件')
 }
 
 /**
@@ -900,7 +951,9 @@ async function encodeMaskPngBytes(imageData, width, height) {
     const VIEW_SIZE = 1600
     /** 判断某条目是否是图片（大小写不敏感）。 */
     function isImageItem(it) {
+      // 2026-12-07：SVG 归文件类 —— 不进图片查看器（放大后没反应），点卡片走宿主原生。
       const ext = String(it?.extension ?? '').toLowerCase()
+      if (ext === '.svg') return false
       if (IMAGE_EXTS.includes(ext)) return true
       if (ext === '') {
         const rel = String(it?.relPath ?? '')
@@ -957,6 +1010,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
       'type.label': '产出台',
       'guide.title': '产出台',
       'guide.description': '最近 24 小时的产出图片',
+      fileKindGeneric: '文件',
+      fileKindHint: '暂不支持预览 · 右键用本机程序打开',
       loading: '正在扫描…',
       refreshing: '刷新中…',
       refresh: '刷新',
@@ -985,10 +1040,11 @@ async function encodeMaskPngBytes(imageData, width, height) {
       referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与本次产出分开',
       drawingPreviewLoading: '正在生成图纸预览…',
       drawingPreviewFailed: '这张图纸暂时无法预览',
+      stlPreviewTip: '正视剪影 · 完整模型用本机软件打开',
       drawingZoomIn: '放大',
       drawingZoomOut: '缩小',
       drawingZoomReset: '恢复到 100%',
-      drawingZoomTip: '滚轮缩放 · 拖动平移 · 双击复位',
+      drawingZoomTip: '滚轮缩放 · 拖动平移 · 双击复位 · Esc 关闭',
       docPreviewHint: '点击预览',
       fileTypeHint: '文件格式',
       docPreviewLoading: '正在打开…',
@@ -1182,6 +1238,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
       groupExpand: '展开',
       groupCollapse: '收起',
       groupEmpty: '没有资产',
+      // 2026-12-07：组里有条目、但被顶部分类开关全筛掉时，别再说「没有资产」误导人。
+      groupFilteredEmpty: '本组有 {n} 项被当前分类筛选隐藏 · 点此全部显示',
       groupShowIntermediate: '显示中间产物 {n}',
       groupHideIntermediate: '隐藏中间产物 {n}',
       // 设置面板
@@ -1242,7 +1300,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       ctxOpenWithApp: '用本机程序打开',
       openWithAppOk: '已交给本机程序打开',
       openWithAppFailed: '打开失败：{message}',
-      noPreviewCopied: '这个格式没有可预览的内容，已把路径写进输入框',
+      noPreviewCopied: '此文件暂不支持预览，可右键用对应软件打开',
       ctxCopy: '写进输入框',
       ctxDelete: '删除文件',
       ctxDeleteSelected: '删除选中的 {n} 个文件',
@@ -1527,6 +1585,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
       'type.label': 'Output Gallery',
       'guide.title': 'Output Gallery',
       'guide.description': 'Images from the last 24 hours',
+      fileKindGeneric: 'File',
+      fileKindHint: 'Preview unavailable · right-click to open with an app',
       loading: 'Scanning…',
       refreshing: 'Refreshing…',
       refresh: 'Refresh',
@@ -1553,10 +1613,11 @@ async function encodeMaskPngBytes(imageData, width, height) {
       referencedHint: 'Files the agent only viewed in this chat, with no write evidence',
       drawingPreviewLoading: 'Generating drawing preview…',
       drawingPreviewFailed: 'Preview is not available for this drawing',
+      stlPreviewTip: 'Front silhouette · open with a desktop app for the full model',
       drawingZoomIn: 'Zoom in',
       drawingZoomOut: 'Zoom out',
       drawingZoomReset: 'Reset to 100%',
-      drawingZoomTip: 'Scroll to zoom · drag to pan · double-click to reset',
+      drawingZoomTip: 'Scroll to zoom · drag to pan · double-click to reset · Esc to close',
       docPreviewHint: 'Click to preview',
       fileTypeHint: 'File type',
       docPreviewLoading: 'Opening…',
@@ -1749,6 +1810,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       groupExpand: 'Expand',
       groupCollapse: 'Collapse',
       groupEmpty: 'No assets',
+      groupFilteredEmpty: '{n} item(s) hidden by the current category filter · click to show all',
       groupShowIntermediate: 'Show interim files ({n})',
       groupHideIntermediate: 'Hide interim files ({n})',
       // Settings panel
@@ -1807,7 +1869,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       ctxOpenWithApp: 'Open with default app',
       openWithAppOk: 'Opened with default app',
       openWithAppFailed: 'Could not open: {message}',
-      noPreviewCopied: 'No preview for this format; path written into the chat input',
+      noPreviewCopied: 'Preview unavailable for this file; right-click to open it with an app',
       ctxCopy: 'Write into chat input',
       ctxDelete: 'Delete file',
       ctxDeleteSelected: 'Delete {n} selected files',
@@ -3117,6 +3179,17 @@ async function encodeMaskPngBytes(imageData, width, height) {
 }
 .dg-docExt { font-size: 18px; font-weight: 600; letter-spacing: .08em; opacity: .62; }
 .dg-docHint { font-size: 11px; opacity: .55; }
+/* v1.7.2：不可预览文件（zip/exe…）的大号扩展名占位 —— 老板要「一眼看清是什么」。
+   4:3 卡片里字号给到 40px，颜色用类型色 --dg-ftype（由 dg-nameRow 继承），
+   下面挂类型名 + 「用本机程序打开」按钮，替代原来的破图 <img>。 */
+.dg-docThumb--file { gap: 6px; padding: 10px 6px; }
+.dg-docExt--big {
+  font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: .06em;
+  color: var(--dg-ftype, var(--dsw-alias-label-secondary));
+  opacity: .92;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dg-docOpenBtn { margin-top: 4px; height: 26px; font-size: 11px; max-width: 100%; }
 /* 2026-12-03：文档 / 文本卡片真预览 —— PDF 首页 PNG、图纸 SVG、文本前几行。 */
 .dg-docPreviewImg { width: 100%; height: 100%; object-fit: contain; background: var(--dsw-alias-bg-layer-2); user-select: none; -webkit-user-drag: none; }
 .dg-textThumb {
@@ -3633,7 +3706,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-drawingImg { max-width: 100%; max-height: 100%; display: block; }
 /* PDF 每页一张 PNG，竖排；页面本身给白底和投影，翻页感更接近阅读器。
    高度交给内容撑开（不再 100% + 自己滚），这样父层才能整页滚动、缩放时才不打架 */
-/* v1.7.9 文档浮层批注：标记框叠在页面上，页内归一化坐标 */
+/* v1.7.2 文档浮层批注：标记框叠在页面上，页内归一化坐标 */
 .dg-docAnnotBox {
   position: absolute;
   border: 2px solid #ff8a3d;
@@ -3717,7 +3790,17 @@ async function encodeMaskPngBytes(imageData, width, height) {
   background: rgba(0, 0, 0, .46);
   opacity: .66; pointer-events: none; user-select: none;
   transition: opacity .18s ease;
+  display: flex; align-items: center; gap: 8px;
 }
+/* 2026-12-07：STL 提示条里的「用本机程序打开」要能点 —— 整条是
+   pointer-events:none（不挡拖拽），所以按钮自己把事件收回来。 */
+.dg-drawingTip .dg-btn {
+  pointer-events: auto;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.dg-btn--inline { flex: 0 0 auto; }
 
 /* ===== v0.17.0 轻提示：写进输入框的结果反馈 =====
    不打断操作，2.6 秒自动消失；贴在面板底部居中，不遮挡卡片。 */
@@ -7336,7 +7419,7 @@ ${absPath}
     }
 
     /** 单张缩略图卡片：独立加载、独立失败，互不影响。 */
-    function Card({ item, t, onOpen, onPreviewDoc, limiter, onContextMenu, onDoubleClick, nameCounts, absPath, onWriteDraft, onCopyFile, onOpenFolder }) {
+    function Card({ item, t, onOpen, onPreviewDoc, limiter, onContextMenu, onDoubleClick, nameCounts, absPath, onWriteDraft, onCopyFile, onOpenFolder, onOpenWithApp }) {
       const [state, setState] = React.useState({ status: 'pending' })
       const [node, setNode] = React.useState(null)
       // 2026-12-03：文件卡上的「复制文件」按钮反馈态（1.6 秒后自动复原）
@@ -7358,24 +7441,31 @@ ${absPath}
       // 同名的两份文件，只靠 relPath 拼出来的路径会指错地方（PPT「打开位置」跳文档的根因之一）。
       const previewPath = typeof absPath === 'string' && absPath !== '' ? absPath : item.relPath
       const cardExt = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
-      // v1.7.9：office / excel 也算文档卡 —— 原来只认 dxf/dwg/pdf，
+      // v1.7.2：office / excel 也算文档卡 —— 原来只认 dxf/dwg/pdf，
       // xlsx / docx 被当图片卡走 <img> 取图（必然失败，卡片空白），
       // 点击又落到图片查看器，预览内容永远出不来。
-      // v1.7.11（老板拍板）：Word/Excel 预览退回宿主原生，卡片侧仍按文档卡处理 ——
+      // v1.7.2（老板拍板）：Word/Excel 预览退回宿主原生，卡片侧仍按文档卡处理 ——
       // 卡片只显示类型占位，点击由 onPreviewDoc 走宿主原生预览（直指源文件、实时刷新）。
-      const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || cardExt === '.pdf' || DG_OFFICE_EXTS.has(cardExt)
+      // 2026-12-07：STL 也是文档卡 —— 宿主原生打不开，卡片缩略图由插件渲 SVG 剪影。
+      // v1.7.2：OBJ / DAE 一并按文档卡处理（DG_MESH_EXTS 统一判定）。
+      const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || DG_MESH_EXTS.has(cardExt)
+        || cardExt === '.pdf' || DG_OFFICE_EXTS.has(cardExt)
       const isTextCard = DG_TEXT_PREVIEW_EXTS.has(cardExt)
       // 2026-12-03：只有非图片卡才给名称加淡底标签。
       // 图片卡的缩略图本身就是识别锚点，名称保持原样（老板明确要求别动图片卡）。
-      const isImageCard = IMAGE_EXTS.includes(cardExt)
+      // 2026-12-07：SVG 归「文件」类（老板拍板）—— 按文件卡渲染、带类型徽标，
+      // 点击走宿主原生右侧栏（openResource 直指源文件、保留实时刷新）。
+      // 仍显示矢量缩略图，所以从图片卡判定里排除、但缩略图加载仍认它。
+      const isSvgCard = cardExt === '.svg'
+      const isImageCard = IMAGE_EXTS.includes(cardExt) && !isSvgCard
       // 单击 / 回车统一走这里：图片进查看器，其余（文本 / 图纸 / PDF / 通用文件）进预览。
       const openSelf = React.useCallback((anchorEl) => {
-        if ((!isImageCard || isDocCard || isTextCard) && typeof onPreviewDoc === 'function') {
+        if ((!isImageCard || isDocCard || isTextCard || isSvgCard) && typeof onPreviewDoc === 'function') {
           onPreviewDoc(item, typeof absPath === 'string' ? absPath : '')
           return
         }
         if (typeof onOpen === 'function') onOpen(item, anchorEl)
-      }, [item, absPath, onPreviewDoc, onOpen, isImageCard, isDocCard, isTextCard])
+      }, [item, absPath, onPreviewDoc, onOpen, isImageCard, isDocCard, isTextCard, isSvgCard])
       // v0.17.0：单击延迟计时器（双击时取消，避免「闪一下大图」）
       const clickTimer = React.useRef(null)
       React.useEffect(() => () => {
@@ -7386,9 +7476,10 @@ ${absPath}
       // 在插件里没有可渲染的预览 —— 旧实现会把它当图片去 fetchRaw，解码失败后显示
       // 「无法加载」，比不预览更糟。这里直接给「类型 + 点击预览」占位，与本版设计一致。
       React.useEffect(() => {
-        if (isImageCard || isDocCard || isTextCard) return
+        // 2026-12-07：SVG 归文件卡但有矢量缩略图，不能落进「不可预览」占位。
+        if (isImageCard || isDocCard || isTextCard || isSvgCard) return
         setState((prev) => (prev.status === 'doc' ? prev : { status: 'doc' }))
-      }, [isImageCard, isDocCard, isTextCard, item.relPath])
+      }, [isImageCard, isDocCard, isTextCard, isSvgCard, item.relPath])
 
       React.useEffect(() => {
         if (node === null) return undefined
@@ -7416,7 +7507,8 @@ ${absPath}
                 setState({ status: 'textready', snippet })
                 return
               }
-              const r = await callHost('preview', { path: previewPath })
+              // v1.7.2：卡片用 1px 细线基准；点开放大时同一张图按 2px 重出。
+              const r = await callHost('preview', { path: previewPath, variant: 'thumb' })
               if (cancelledDoc) return
               if (r?.ok !== true) { setState({ status: 'doc' }); return }
               // v1.7.1：Office（docx / xlsx / pptx）由宿主抽出一段纯文本返回，
@@ -7459,6 +7551,12 @@ ${absPath}
           docObserver.observe(node)
           return () => { docObserver.disconnect(); cleanupDoc() }
         }
+        // v1.7.2：既不是图片、也不是文档 / 文本的文件（zip / rar / exe / psd…），
+        // 上面第一个 effect 已把它设成 doc 占位。这里必须止步，不能继续走
+        // fetchRaw → makeScaled —— 二进制流解不出图，兜底 <img> 会显示成破图
+        // （老板截图里 zip 卡片那个碎图标 + 文件名）。保持 doc 状态显示类型占位。
+        // 2026-12-07：SVG 是唯一例外 —— 归文件卡但要显示矢量缩略图。
+        if (!isImageCard && !isSvgCard) return undefined
         let cancelled = false
         let started = false
         let sourceUrl = null
@@ -7475,6 +7573,15 @@ ${absPath}
           gate(async () => {
             const blob = await fetchRaw(item.relPath, controller.signal)
             if (cancelled) return
+            // 2026-12-07：SVG 是矢量，createImageBitmap 在部分 WebView 上解不出来；
+            // 直接把原始字节包装成 image/svg+xml 交给 <img>，缩略图锐利且不依赖解码器。
+            if (isSvgCard) {
+              const url = URL.createObjectURL(new Blob([blob], { type: 'image/svg+xml' }))
+              if (cancelled) { URL.revokeObjectURL(url); return }
+              sourceUrl = url
+              setState({ status: 'ready', url })
+              return
+            }
             try {
               const thumb = await makeScaled(blob, THUMB_SIZE, true)
               if (cancelled) {
@@ -7531,7 +7638,7 @@ ${absPath}
       // v1.7.1 修：必须带 mtime / size —— 文件被覆盖后 item 换了新对象、
       // mtime 变了，但 relPath 不变，少了这两个依赖 effect 不会重跑，
       // 卡片一直显示上一次抽出来的文字（老板报「不跟随文件内容变动」）。
-      }, [node, item.relPath, item.mtime, item.size, previewPath, gate, isDocCard, isTextCard, isImageCard])
+      }, [node, item.relPath, item.mtime, item.size, previewPath, gate, isDocCard, isTextCard, isImageCard, isSvgCard])
 
       // v1.6.8：交付项的宽高可能缺失（null/undefined）；旧判断 `!== null`
       // 会让 undefined 漏过去，format 后显示成 `(w) × (h)`。必须是有效正数才显示。
@@ -7648,11 +7755,47 @@ ${absPath}
                 })
               : state.status === 'textready'
                 ? h('div', { className: 'dg-textThumb', key: 'textthumb' }, state.snippet)
-                : state.status === 'doc'
-                  ? h('div', { className: 'dg-docThumb', 'data-gallery-doc': cardExt.slice(1) }, [
-                      h('span', { className: 'dg-docExt', key: 'ext' }, cardExt.slice(1).toUpperCase()),
-                      h('span', { className: 'dg-docHint', key: 'hint' }, t('docPreviewHint')),
-                    ])
+                  : state.status === 'doc'
+                  ? (() => {
+                      // v1.7.2：不可预览的文件（zip/exe/psd…）不再渲染破图 <img>，
+                      // 给「大号扩展名 + 类型名 + 用本机程序打开按钮」占位。
+                      // 可预览但本次取图失败的文档卡（PDF/图纸/Office）仍走原提示。
+                      const unpreviewable = !isImageCard && !isDocCard && !isTextCard
+                      if (!unpreviewable) {
+                        return h('div', { className: 'dg-docThumb', 'data-gallery-doc': cardExt.slice(1) }, [
+                          h('span', { className: 'dg-docExt', key: 'ext' }, cardExt.slice(1).toUpperCase()),
+                          h('span', { className: 'dg-docHint', key: 'hint' }, t('docPreviewHint')),
+                        ])
+                      }
+                      const isZh = t('preview') === '预览'
+                      const kindName = fileKindName(cardExt, isZh ? 'zh' : 'en')
+                      return h('div', {
+                        className: 'dg-docThumb dg-docThumb--file',
+                        'data-gallery-unpreviewable': item.relPath,
+                      }, [
+                        h('span', {
+                          className: 'dg-docExt dg-docExt--big', key: 'ext',
+                          title: `${cardExt.slice(1).toUpperCase()} ${kindName}`,
+                        }, cardExt.slice(1).toUpperCase() || 'FILE'),
+                        h('span', { className: 'dg-docHint', key: 'kind' }, kindName),
+                        typeof onOpenWithApp === 'function'
+                          ? h('button', {
+                              type: 'button', key: 'openApp',
+                              className: 'dg-fcBtn dg-fcBtnPrimary dg-docOpenBtn',
+                              'data-gallery-open-with-app': item.relPath,
+                              title: t('ctxOpenWithApp'),
+                              onClick: (event) => {
+                                event.stopPropagation()
+                                event.preventDefault()
+                                onOpenWithApp(item)
+                              },
+                            }, [
+                              h('span', { className: 'dg-fcIco', key: 'i' }, '↗'),
+                              h('span', { key: 'l' }, t('ctxOpenWithApp')),
+                            ])
+                          : null,
+                      ])
+                    })()
                   : h('div', { className: 'dg-placeholder', 'data-gallery-placeholder': state.status },
                       state.status === 'failed'
                         ? [h('div', { key: 'msg' }, t('thumbFailed')), h('code', { key: 'name' }, item.name)]
@@ -11882,7 +12025,21 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * status: loading | ready | error
        */
       const [drawingPreview, setDrawingPreview] = React.useState(null)
-      // v1.7.9：文档浮层的矩形框选批注（PDF / Office / Excel 共用一套）。
+      /**
+       * 预览浮层里的右键菜单（2026-12-07 老板要「预览里也能右键」）。
+       *
+       * 不复用列表那套 ctxMenu：那边挂着「粘贴」「改标签」「批量」等只有列表语境才成立
+       * 的动作，摆在预览里反而容易误触。这里只给与当前这份文件直接相关的几项。
+       */
+      const [previewMenu, setPreviewMenu] = React.useState(null)
+      /**
+       * 菜单关闭的时刻。
+       *
+       * 点菜单外面那一下会先关菜单、再继续冒泡打到浮层遮罩上 ——
+       * 不挡一下就成了「想关菜单，结果预览也没了」。用一个小时间窗把这一下吃掉。
+       */
+      const previewMenuClosedAt = React.useRef(0)
+      // v1.7.2：文档浮层的矩形框选批注（PDF / Office / Excel 共用一套）。
       // 坐标契约与图片查看器一致：页内归一化 0–1，形状固定 rect。
       // 标记模式开关是必须的：浮层里左键拖 = 平移，两种手势会打架，
       // 跟图片查看器一样先进「标记模式」再画。
@@ -11892,6 +12049,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const [docAnnotEditing, setDocAnnotEditing] = React.useState(null)
       const [docAnnotNotice, setDocAnnotNotice] = React.useState('')
       const docAnnotDragRef = React.useRef(null)
+      /** 框选草稿的最新值：Esc 要先判断「是不是正在画框」再决定关不关预览。 */
+      const docAnnotDraftRef = React.useRef(null)
       /**
        * 图纸浮层的视图状态（2026-12-03）：缩放。
        *
@@ -11969,6 +12128,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           : 'translate3d(' + Math.round(pan.x) + 'px,' + Math.round(pan.y) + 'px,0)'
       }
       React.useEffect(() => { drawingDocAnnotRef.current = docAnnotMode }, [docAnnotMode])
+      React.useEffect(() => { docAnnotDraftRef.current = docAnnotDraft }, [docAnnotDraft])
       // 滚轮 handler 读这份 ref（读不到渲染期闭包），避免把状态对象塞进监听依赖。
       React.useEffect(() => { drawingPreviewRef.current = drawingPreview }, [drawingPreview])
       const resetDrawingView = React.useCallback(() => {
@@ -12075,8 +12235,35 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const closeDrawingPreview = React.useCallback(() => {
         for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
         drawingUrlRef.current = []
+        // 浮层没了，挂在它上面的右键菜单也必须一起收掉
+        setPreviewMenu(null)
         setDrawingPreview(null)
       }, [])
+      /**
+       * Esc 退出放大预览（2026-12-07 老板要）。
+       *
+       * 优先级：右键菜单 > 批注输入框 > 正在框选 > 关整个浮层。
+       * · 右键菜单自己也挂了 window 上的 Esc（只 preventDefault、不 stopPropagation），
+       *   所以这里必须先看一眼 .dg-ctxMenu 在不在，否则一次按键会把菜单和预览一起关掉。
+       * · 正在画批注框时先撤掉那一框 —— 画歪了想重画，不该把整张图也关掉。
+       */
+      React.useEffect(() => {
+        if (drawingPreview === null) return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          if (event.ctrlKey || event.metaKey || event.altKey) return
+          if (isTypingTarget(event.target)) return
+          if (document.querySelector('.dg-ctxMenu') !== null) return
+          event.preventDefault()
+          if (docAnnotDraftRef.current !== null) {
+            setDocAnnotDraft(null)
+            return
+          }
+          closeDrawingPreview()
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [drawingPreview, closeDrawingPreview])
       /** 返回 true 表示已接管（图纸类），false 表示调用方继续走原逻辑。 */
       /**
        * 图纸 / PDF 预览（2026-12-03 扩展）。
@@ -12103,9 +12290,12 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           '.doc', '.docx', '.xls', '.xlsx',
         ])
         const isOfficeDoc = OFFICE_PREVIEW_EXTS.has(ext)
-        // v1.7.11（老板拍板）：Word/Excel 常规走宿主原生预览 —— 直指源文件、改动实时刷新。
+        // v1.7.2（老板拍板）：Word/Excel 常规走宿主原生预览 —— 直指源文件、改动实时刷新。
         // 这里只留 PDF / 图纸 / 文本，加上「宿主读不了的大文件」这条兜底。
-        if (!isTextFile && !isOfficeDoc && ext !== '.dxf' && ext !== '.dwg' && ext !== '.pdf') return false
+        // 2026-12-07：STL 与 DXF / DWG 同级 —— 浮层里显示宿主渲的 SVG 剪影。
+        // v1.7.2：OBJ / DAE 同样进浮层（DG_MESH_EXTS）。
+        if (!isTextFile && !isOfficeDoc && ext !== '.dxf' && ext !== '.dwg'
+          && !DG_MESH_EXTS.has(ext) && ext !== '.pdf') return false
         const title = String(item?.name ?? '')
         // PDF 走 pdf 模式：host 侧已把 PDF 渲成每页 PNG，前端拿到的就是 pdf 形态（pages[]）。
         const mode = ext === '.pdf' ? 'pdf' : (isTextFile ? 'text' : (isOfficeDoc ? 'office' : 'svg'))
@@ -12120,6 +12310,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           relPath: String(item?.relPath ?? ''),
           absPath: typeof abs === 'string' && abs !== '' ? abs : String(item?.absPath ?? ''),
           extension: ext,
+          // 2026-12-07：浮层里右键要用到完整的条目（外开 / 定位 / 删除都按它走）
+          item,
         }
         const releaseUrls = () => {
           for (const url of drawingUrlRef.current) URL.revokeObjectURL(url)
@@ -12139,7 +12331,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         setDrawingPreview({ ...base, status: 'loading', urls: [], total: 0, message: '' })
         // 换一张图纸就回到 100%：沿用上一张的缩放/平移，会让人以为新图没画全。
         resetDrawingView()
-        // v1.7.9：换文档时清掉上一份的批注（批注按当前文档记，不跨文档混用）。
+        // v1.7.2：换文档时清掉上一份的批注（批注按当前文档记，不跨文档混用）。
         setDocAnnotMode(false)
         setDocAnnots([])
         setDocAnnotDraft(null)
@@ -12150,6 +12342,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             if (mode === 'office') {
               const r = await callHost('preview', {
                 path: typeof abs === 'string' && abs !== '' ? abs : item.relPath,
+                variant: 'zoom',
               })
               if (r?.ok !== true) {
                 setDrawingPreview({ ...base, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
@@ -12170,7 +12363,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               setDrawingPreview({ ...base, status: 'ready', text: String(text), urls: [], total: 1, message: '' })
               return
             }
-            const r = await callHost('preview', { path: typeof abs === 'string' && abs !== '' ? abs : item.relPath })
+            const r = await callHost('preview', { path: typeof abs === 'string' && abs !== '' ? abs : item.relPath, variant: 'zoom' })
             if (r?.ok !== true) {
               setDrawingPreview({ ...base, status: 'error', urls: [], total: 0, message: t('drawingPreviewFailed') })
               return
@@ -12329,7 +12522,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [t, showPasteNotice])
 
       /**
-       * 用本机程序打开（v1.7.6 起叫「用 AutoCAD 打开」，v1.7.1 扩到所有文件）。
+       * 用本机程序打开（v1.7.2 起叫「用 AutoCAD 打开」，v1.7.1 扩到所有文件）。
        * 复用 host 现成的 reveal mode=play —— explorer 按系统关联把文件交给
        * AutoCAD / PowerPoint / WPS / PS / 播放器，插件不碰进程参数。
        */
@@ -12357,7 +12550,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [t, showPasteNotice, isDrawingItem])
 
       /**
-       * v1.7.9：文档浮层的矩形框选批注。
+       * v1.7.2：文档浮层的矩形框选批注。
        *
        * 为什么自己实现、而不是复用图片查看器的 AnnotationLayer：
        *   图片那边的批注挂在 <img> 上，依赖查看器的 pan/zoom 状态与弹窗编辑流程；
@@ -12462,14 +12655,46 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }])
       }, [docAnnotEditing, docAnnots, drawingPreview, t])
 
-      /** v1.7.6：图纸一律外开；PDF / 文本仍走浮层。 */
+      /**
+       * v1.7.2：SVG 归文件类 —— 点击直连宿主原生右侧栏（openResource 直指源文件、
+       * 保留实时刷新）。原来它落进 openDrawingPreview，但那个只认 dxf/dwg/pdf/text，
+       * 对 svg 直接 return false，表现就是「点击放大查看没反应」。
+       */
+      const openNativePreview = React.useCallback((abs, item) => {
+        if (typeof abs !== 'string' || abs === '') return false
+        const fileName = abs.split(/[\\/]/).pop() ?? ''
+        const ownerSid = String(item?.sessionId ?? '') !== '' ? String(item.sessionId) : sessionId
+        const address = sessionFileAddressOf(ownerSid, abs)
+        try {
+          const ret = ctxRef.current?.sidebarRight?.openResource?.(address)
+          if (ret !== null && typeof ret === 'object' && typeof ret.then === 'function') {
+            void ret.catch((error) => console.error('dsh-gallery: SVG 侧栏预览失败', error, address))
+          }
+          return true
+        } catch (error) {
+          console.error('dsh-gallery: SVG 侧栏预览失败', error, address)
+          return false
+        }
+      }, [sessionId])
+
+      /** v1.7.2：图纸一律外开；PDF / 文本仍走浮层；SVG 走宿主原生右侧栏。 */
       const openDrawingOrExternal = React.useCallback((abs, item) => {
+        const ext = String(item?.extension ?? '').toLowerCase().replace(/^\./, '')
+        if (ext === 'svg' && openNativePreview(abs, item)) return true
+        // 2026-12-07：STL 按老板要求「像 CAD 一样」—— 先进插件浮层看剪影，
+        // 渲不出来才退回本机关联软件（SketchUp / 3D 查看器），保证点了总有反应。
+        // v1.7.2：OBJ / DAE 同一分支。
+        if (DG_MESH_EXTS.has('.' + ext)) {
+          if (openDrawingPreview(abs, item)) return true
+          void doOpenExternal(item)
+          return true
+        }
         if (isDrawingItem(item)) {
           void doOpenExternal(item)
           return true
         }
         return openDrawingPreview(abs, item)
-      }, [isDrawingItem, doOpenExternal, openDrawingPreview])
+      }, [isDrawingItem, doOpenExternal, openDrawingPreview, openNativePreview])
 
       /** 粘贴/操作提示（成功/失败）的声明已提前到 doHide 之前（带按钮 + 撤销栈）。 */
 
@@ -12478,7 +12703,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 2026-11-25：批量选中时一次删完全部 —— Host 的 delete 接受 paths 数组，
        * 单条只是长度 1 的特例，两侧不再有两套逻辑。
        */
-      // v1.7.5：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
+      // v1.7.2：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
       // 批量混选时在这里分流：引用类走 hide，产出 / 素材才走真删，绝不误删外部文件。
       const isDeliveryItem = (it) => String(it?.relPath ?? '').startsWith('@@delivery@@') && it?.origin !== 'produced'
       const doDelete = React.useCallback(async () => {
@@ -13349,7 +13574,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         const ext = String(it?.extension ?? '').toLowerCase()
         const isAudio = /^\.(mp3|wav|m4a|aac|flac|ogg|oga|opus|wma)$/.test(ext)
         const isVideo = it?.mediaType === 'video'
-        const isImage = it?.mediaType === 'image' || (!isAudio && !isVideo && /^\.(png|jpg|jpeg|webp|gif|bmp|avif|tif|tiff)$/.test(ext))
+        // 2026-12-07：SVG 归文件类（老板拍板），从图片正则里去掉。
+        const isImage = (it?.mediaType === 'image' && ext !== '.svg')
+          || (!isAudio && !isVideo && /^\.(png|jpg|jpeg|webp|gif|bmp|avif|tif|tiff)$/.test(ext))
         if (kind === 'media') return isVideo || isAudio
         if (kind === 'image') return isImage
         return !isVideo && !isAudio && !isImage && !DG_MACHINE_FILE_RE.test(ext)
@@ -14038,6 +14265,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const fileCardExtras = (item) => ({
         onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },
         onCopyFile: (relPath) => doCopyAssets([relPath]),
+        // v1.7.2：不可预览文件的占位按钮「用本机程序打开」，复用右键同一条
+        // doOpenExternal（宿主 reveal mode=play，按系统关联交给对应软件）。
+        onOpenWithApp: (target) => { void doOpenExternal(target) },
         /**
          * v1.7.1：优先传绝对路径。
          * 老板实测的 bug：PPT「打开所在位置」跳到了「此电脑 → 文档」。
@@ -14064,12 +14294,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             : (typeof target?.absPath === 'string' && target.absPath !== ''
               ? target.absPath
               : buildAbsPath(data === null ? '' : data.root, String(target?.relPath ?? '')))
+          // v1.7.2：SVG 直连宿主原生右侧栏 —— 不依赖 documentPreviews 注册表，
+          // 也绝不落进插件浮层（那个只认 dxf/dwg/pdf，svg 会「点了没反应」）。
+          const fileExt = String(target?.extension ?? '').toLowerCase().replace(/^\./, '')
+          if (fileExt === 'svg' && openNativePreview(abs, target)) return
           // 2026-12-04 老板拍板：不同文件查看方式不同 ——
           // 宿主原生右侧栏能预览的（md / pdf / 文本 / office / excel / 图片…），
           // 一律调宿主右侧栏的 documentpreview 打开（有正规的 markdown 渲染、翻页缩放）；
           // 宿主打不开的（dxf / dwg 图纸等）才走插件自己的浮层。
           //
-          // v1.7.3：判定对齐宿主 document tab 的真实逻辑（读 app.asar 确认）：
+          // v1.7.2：判定对齐宿主 document tab 的真实逻辑（读 app.asar 确认）：
           //   宿主 candidates(path) 只返回「显式声明扩展名」的渲染器；txt 靠的是
           //   textBodyDefinition（extensions: []）兜底，candidates 对它返回空。
           //   宿主 tab 的真实判定是：匹配到渲染器 → 用它；否则只要不是 unviewable
@@ -14079,7 +14313,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           const fileName = abs.split(/[\\/]/).pop() ?? ''
           const ext = (fileName.match(/\.([^.]+)$/)?.[1] ?? '').toLowerCase()
           // 图纸：宿主没有矢量渲染器，走插件自己的高清 SVG 浮层。
-          const DRAWING_EXTS = new Set(['dxf', 'dwg'])
+          // 2026-12-07：STL 并入图纸链路（宿主原生打不开，插件出剪影 + 可外开）。
+          // v1.7.2：OBJ / DAE 与 STL 同级，同一套浮层 + 外开。
+          const DRAWING_EXTS = new Set(['dxf', 'dwg', 'stl', 'obj', 'dae'])
           // v1.7.1（老板第三轮）：左键统一进「放大预览」。
           // 图纸不再直接甩给 AutoCAD —— 先进插件浮层的高清图（滚轮放大 / 拖动 / 框选批注），
           // 浮层渲不出来（缺 ezdxf、DWG 缺 accoreconsole）才退回本机 CAD 外开，
@@ -14113,9 +14349,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           if (OFFICE_EXTS.has(ext) && Number(target?.size ?? 0) > 50 * 1024 * 1024) {
             if (openDrawingPreview(abs, target)) return
           }
-          // v1.7.11（老板拍板，2026-12-04）：只给 PDF 加拖动放大，Word/Excel 不加。
+          // v1.7.2（老板拍板，2026-12-04）：只给 PDF 加拖动放大，Word/Excel 不加。
           //
-          // 之前 v1.7.9 把 Office/Excel 也劫持到插件浮层，代价是丢掉了宿主原生预览
+          // 之前 v1.7.2 把 Office/Excel 也劫持到插件浮层，代价是丢掉了宿主原生预览
           // 最要紧的能力：原生那边 openResource(address) 直接指向源文件，宿主带着
           // revision/reload 机制盯着文件，源文件一改预览就跟着刷新；而插件浮层是
           // 「源文件 → PDF → PNG 静态快照」，源文件改了画面是死的，实时互动没了。
@@ -14136,7 +14372,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'wmv', 'm4v',
             'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus',
             'zip', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar', 'tar', 'jar',
-            // v1.7.8：doc/docx/ppt/pptx 与 xls/xlsx 由宿主 office / excel 渲染器认领
+            // v1.7.2：doc/docx/ppt/pptx 与 xls/xlsx 由宿主 office / excel 渲染器认领
             // （读 app.asar 的 documentpreview 注册表确认），不能算 unviewable ——
             // 否则注册表虽然匹配到、判定却把它们踢回插件兜底（复制路径），预览一片空白。
             // odt/ods/odp 宿主确实没有渲染器，仍留在清单里。
@@ -14612,7 +14848,22 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       visibleFiles.length > 0
                         ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}`, key: 'grid' },
                             visibleFiles.map((f) => cardFor(f, headKey, visibleFiles, group, groupNameCounts)))
-                        : h('div', { className: 'dg-groupEmpty', key: 'empty' }, t('groupEmpty')),
+                        : h('div', { className: 'dg-groupEmpty', key: 'empty' },
+                            allFiles.length > 0
+                              ? h('button', {
+                                  type: 'button',
+                                  className: 'dg-btn dg-groupFilterReset',
+                                  key: 'filtered',
+                                  // 2026-12-07：有计数却「没有资产」= 分类开关把这一组全筛掉了。
+                                  // 一键把当前看板的四类全部恢复，不再让人以为资产丢了。
+                                  onClick: () => {
+                                    setCategoryFilterMap((prev) => ({
+                                      ...prev,
+                                      [kind]: { final: true, input: true, intermediate: true, unknown: true },
+                                    }))
+                                  },
+                                }, format(t('groupFilteredEmpty'), { n: allFiles.length }))
+                              : t('groupEmpty')),
                       allFiles.length < Number(group.fileCount ?? 0)
                         ? h('button', {
                             type: 'button',
@@ -15095,7 +15346,23 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             key: 'drawingLayer',
             ref: drawingLayerRef,
             'data-gallery-drawing': drawingPreview.status,
-            onClick: (event) => { if (event.target === event.currentTarget) closeDrawingPreview() },
+            // role=dialog：让「Esc 清空批量选择」那条全局逻辑认出这里压着一层，
+            // 别把 Esc 顺手拿去清选择（它按 [role=dialog] 判断有没有弹层）。
+            role: 'dialog',
+            'aria-modal': 'true',
+            onClick: (event) => {
+              if (event.target !== event.currentTarget) return
+              // 这一下可能只是「点外面关右键菜单」，别连带把预览也关掉
+              if (Date.now() - previewMenuClosedAt.current < 250) return
+              closeDrawingPreview()
+            },
+            // 2026-12-07：预览里也能右键 —— 大图状态下想「用本机程序打开」不必退回列表。
+            // 只拦绘图区，浮层边缘同样生效；菜单由 previewMenuLayer 渲染在更上层。
+            onContextMenu: (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              setPreviewMenu({ x: event.clientX, y: event.clientY })
+            },
           }, [
             h('div', { className: 'dg-drawingPanel', key: 'panel' }, [
               h('div', { className: 'dg-drawingHead', key: 'head' }, [
@@ -15130,7 +15397,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       }, '+'),
                     ])
                   : null,
-                // v1.7.9：标记模式开关。浮层里左键拖 = 平移，框选批注要另开一个模式，
+                // v1.7.2：标记模式开关。浮层里左键拖 = 平移，框选批注要另开一个模式，
                 // 两种手势不能同时占用左键拖动（跟图片查看器进入「标注」的做法一致）。
                 drawingPreview.mode === 'pdf'
                   ? h('button', {
@@ -15356,7 +15623,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                                 drawingPreview.absPath,
                               )
                             },
-                          }, drawingPreview.mode === 'office' ? t('ctxOpenWithApp') : t('ctxOpenInCad'))
+                          }, drawingPreview.mode === 'office' || DG_MESH_EXTS.has(drawingPreview.extension)
+                            ? t('ctxOpenWithApp')
+                            : t('ctxOpenInCad'))
                         : null,
                     ]),
                 drawingPreview.status === 'ready'
@@ -15364,7 +15633,28 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       docAnnotNotice !== ''
                         ? h('span', { className: 'dg-docAnnotNotice', key: 'notice' }, docAnnotNotice)
                         : null,
+                      // 2026-12-07：三维文件是剪影预览，不是可旋转的完整 3D ——
+                      // 明确告诉老板「这是正视剪影」，并就地给一个「用本机程序打开」的出口。
+                      // v1.7.2：STL / OBJ / DAE 共用这条提示。
+                      DG_MESH_EXTS.has(drawingPreview.extension)
+                        ? h('span', { key: 'stlTip' }, t('stlPreviewTip'))
+                        : null,
                       docAnnotMode ? t('docAnnotHint') : t('drawingZoomTip'),
+                      DG_MESH_EXTS.has(drawingPreview.extension)
+                        ? h('button', {
+                            type: 'button',
+                            className: 'dg-btn dg-btn--inline',
+                            key: 'stlOpen',
+                            'data-gallery-open-external': drawingPreview.relPath,
+                            onClick: () => {
+                              void doOpenExternal({
+                                relPath: drawingPreview.relPath,
+                                absPath: drawingPreview.absPath,
+                                extension: drawingPreview.extension,
+                              }, drawingPreview.absPath)
+                            },
+                          }, t('ctxOpenWithApp'))
+                        : null,
                     ])
                   : null),
             ]),
@@ -15638,6 +15928,51 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           })
         : null
 
+      /**
+       * 预览浮层里的右键菜单（2026-12-07）。
+       *
+       * 复用 ContextMenu 组件，但只挂与这份文件直接相关的动作：
+       * 外开 / 隐藏 / 定位 / 复制路径 / 删除。
+       * 隐藏与删除会改动列表，执行前先把浮层收掉 —— 否则关掉菜单后还盯着一张已删的图。
+       */
+      const previewItem = drawingPreview === null
+        ? null
+        : (drawingPreview.item ?? {
+            relPath: drawingPreview.relPath,
+            name: drawingPreview.title,
+            extension: drawingPreview.extension,
+          })
+      const previewMenuLayer = previewMenu !== null && previewItem !== null && drawingPreview !== null
+        ? h(ContextMenu, {
+            key: 'previewMenu',
+            t,
+            x: previewMenu.x,
+            y: previewMenu.y,
+            item: previewItem,
+            onClose: () => {
+              previewMenuClosedAt.current = Date.now()
+              setPreviewMenu(null)
+            },
+            actions: {
+              onOpenExternal: () => { void doOpenExternal(previewItem, drawingPreview.absPath) },
+              openExternalLabel: isDrawingItem(previewItem) ? t('ctxOpenInCad') : t('ctxOpenWithApp'),
+              onHide: () => {
+                closeDrawingPreview()
+                void doHide([previewItem])
+              },
+              onReveal: () => { void doReveal(previewItem, drawingPreview.absPath) },
+              onCopy: () => { writeAssetToComposer(previewItem, drawingPreview.absPath) },
+              onDelete: () => {
+                closeDrawingPreview()
+                setDeleteTarget({
+                  items: itemsForRelPaths([String(previewItem.relPath ?? '')]),
+                  busy: false,
+                })
+              },
+            },
+          })
+        : null
+
       // 右键菜单
       const ctxLayer = ctxMenu !== null
         ? h(ContextMenu, {
@@ -15717,7 +16052,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     },
                   }
                 : {}),
-              // v1.7.5：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
+              // v1.7.2：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
               // 保留删除按钮，点了直接走 doHide（带撤销）；改标签仍屏蔽；标记（批注 / 区域）照常开放。
               ...(ctxMenu.isDelivery === true
                 ? {
@@ -15836,6 +16171,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         body,
         pager,
         drawingLayer,
+        previewMenuLayer,
         viewerLayer,
         mediaLayer,
         settingsLayer,
@@ -16349,7 +16685,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       apply(ctx) {
         ctxRef.current = ctx
         ctx.effect(() => () => { ctxRef.current = null }, 'dsh-gallery: context handle')
-        // v1.7.4：诊断期往 body 插过黄条 div，代码清了但已插入的节点不会自动消失，
+        // v1.7.2：诊断期往 body 插过黄条 div，代码清了但已插入的节点不会自动消失，
         // 热重载/Ctrl+R 有时不拆它。插件加载时主动清一次残留。
         ctx.effect(() => {
           try {

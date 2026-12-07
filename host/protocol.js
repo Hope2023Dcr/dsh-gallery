@@ -15,8 +15,9 @@ export const ROUTE = '/api/dsh-gallery'
 /** 音视频直链（GET，支持 Range）——给 <video>/<audio> 用。 */
 export const MEDIA_ROUTE = '/api/dsh-gallery/media'
 
-/** 图片扩展名（缩略图/查看器/原图模式共用）。 */
-export const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']
+/** 图片扩展名（缩略图/查看器/原图模式共用）。
+ * 2026-12-07：加 .svg —— 宿主右侧栏可直接打开，资产台按图片展示。 */
+export const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg']
 
 /** 视频扩展名（与 Host 的 VIDEO_EXTS 保持一致）。 */
 export const VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.avi', '.ogv']

@@ -26,11 +26,17 @@ import { extractOfficeText } from './office-text.js'
  * 2026-12-03 加 .pdf：PDF 不转 SVG，而是每页渲一张 PNG（pypdfium2），
  * 原因见 renderPdf 注释 —— Electron 自带的 PDF 阅读器受 plugins 开关控制，不可靠。
  *
- * v1.7.11：Word/Excel（doc/docx/xls/xlsx/ppt/pptx）不再列入 ——
+ * v1.7.2：Word/Excel（doc/docx/xls/xlsx/ppt/pptx）不再列入 ——
  * 它们退回宿主原生预览（直指源文件、源文件改动实时刷新），插件侧这条
  * Office → PDF → PNG 的静态快照链路已整体撤掉。
+ *
+ * v1.7.2 加 .stl：宿主原生打不开 3D 模型，按 CAD 的同一套处理 ——
+ * 宿主渲成 SVG 剪影（卡片 + 放大浮层共用），外开交系统关联软件（SketchUp 等）。
+ *
+ * v1.7.2 加 .obj / .dae：老板要求「dae / obj 也和 stl 一样收录进文件」，
+ * 与 STL 完全同一条链路 —— 同一支 Python 脚本出剪影 SVG，同一份磁盘缓存。
  */
-export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.pdf'])
+export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.stl', '.obj', '.dae', '.pdf'])
 
 /**
  * v1.7.1：Office 走「文字预览」，与图纸 / PDF 共用同一个 op 和同一套磁盘缓存。
@@ -48,6 +54,28 @@ const CACHE_MAX_FILES = 200
 const RENDER_TIMEOUT_MS = 120_000
 const DWG_TIMEOUT_MS = 120_000
 const MAX_SVG_BYTES = 24 * 1024 * 1024
+/**
+ * v1.7.2：CAD 配色版本标记。改渲染配色后旧缓存不能继续命中，
+ * 缓存名带上这个标记；下次配色再变，把它改成 .light2 / .light3 即可整体失效。
+ * 历史：.dark（v1.7.2 黑底白线）→ .light（v1.7.2 白底黑线）
+ *       → .ve（v1.7.2 非缩放描边 2px）
+ *       → .ve1（v1.7.2 缓存统一存 1px 基准，放大浮层再改 2px）。
+ */
+const SVG_STYLE_TAG = '.ve1'
+
+/**
+ * 同一张 SVG 两档线宽：卡片 1px、放大浮层 2px。
+ * 渲染层只产出 1px 基准（带 non-scaling-stroke），这里按请求 variant 改数，
+ * 避免为同一张图跑两次 Python / 存两份缓存。
+ */
+export function svgWithStrokeWidth(svg, variant) {
+  const text = String(svg ?? '')
+  if (variant !== 'zoom') return text
+  return text.replace(
+    /(vector-effect:non-scaling-stroke;stroke-width:)[\d.]+/g,
+    (_match, prefix) => prefix + '2',
+  )
+}
 
 /** 正在渲染的任务：同一张图纸并发请求只跑一次。 */
 const inflight = new Map()
@@ -332,9 +360,12 @@ async function renderPdf(absPath, key, config, cacheNameOverride, inflightKey) {
 /**
  * 生成（或复用缓存的）SVG 预览。
  *
- * @returns {{ ok: boolean, svg?: string, cached?: boolean, ms?: number, reason?: string }}
+ * @param {'thumb'|'zoom'} variant 线宽档位：卡片 1px，放大浮层 2px（默认 zoom）。
+ * @returns {{ ok: boolean, svg?: string, variant?: string, cached?: boolean, ms?: number, reason?: string }}
  */
-export async function renderPreview(absPath, config) {
+export async function renderPreview(absPath, config, variant = 'zoom') {
+  const strokeVariant = variant === 'thumb' ? 'thumb' : 'zoom'
+  const variantSvg = (svg) => svgWithStrokeWidth(svg, strokeVariant)
   if (typeof absPath !== 'string' || absPath === '') return { ok: false, reason: 'bad-path' }
   const ext = path.extname(absPath).toLowerCase()
   if (!PREVIEW_EXTS.has(ext)) return { ok: false, reason: 'unsupported-ext' }
@@ -349,26 +380,32 @@ export async function renderPreview(absPath, config) {
 
   const key = fingerprint(absPath, stat)
   if (ext === '.pdf') return renderPdf(absPath, key, config)
-  if (memory.has(key)) return { ok: true, svg: memory.get(key), cached: true }
+  if (memory.has(key)) return { ok: true, svg: variantSvg(memory.get(key)), variant: strokeVariant, cached: true }
 
-  const cacheFile = path.join(CACHE_DIR, key + '.svg')
+  const cacheFile = path.join(CACHE_DIR, key + SVG_STYLE_TAG + '.svg')
   try {
     const svg = await fsp.readFile(cacheFile, 'utf8')
     if (svg.length > 0) {
       rememberSvg(key, svg)
-      return { ok: true, svg, cached: true }
+      return { ok: true, svg: variantSvg(svg), variant: strokeVariant, cached: true }
     }
   } catch {
     // 没缓存，往下渲染
   }
 
   const running = inflight.get(key)
-  if (running !== undefined) return running
+  // 并发的缩略图 / 放大请求共用同一次渲染：job 只产 1px 基准，这里再按各自 variant 改线宽。
+  const applyVariant = (result) => result?.ok === true
+    ? { ...result, svg: variantSvg(result.svg), variant: strokeVariant }
+    : result
+  if (running !== undefined) return applyVariant(await running)
 
   const job = (async () => {
     const py = await pickPython()
     if (py === '') return { ok: false, reason: 'no-python' }
 
+    // STL / OBJ / DAE 由 Python 自己解析（纯标准库），不走 DWG 那条转换链路。
+    const meshExt = (ext === '.stl' || ext === '.obj' || ext === '.dae') ? ext : ''
     let dxfPath = absPath
     let tmpDxf = ''
     if (ext === '.dwg') {
@@ -380,9 +417,12 @@ export async function renderPreview(absPath, config) {
     }
 
     await fsp.mkdir(CACHE_DIR, { recursive: true })
-    const outSvg = path.join(CACHE_DIR, key + '.svg')
+    const outSvg = path.join(CACHE_DIR, key + SVG_STYLE_TAG + '.svg')
     const started = Date.now()
-    const { error, stdout } = await run(py, [RENDER_SCRIPT, dxfPath, outSvg], {
+    const args = meshExt !== ''
+      ? [RENDER_SCRIPT, '--' + meshExt.slice(1), absPath, outSvg]
+      : [RENDER_SCRIPT, dxfPath, outSvg]
+    const { error, stdout } = await run(py, args, {
       timeout: RENDER_TIMEOUT_MS,
       env: renderEnv(config),
     })
@@ -417,7 +457,7 @@ export async function renderPreview(absPath, config) {
 
   inflight.set(key, job)
   try {
-    return await job
+    return applyVariant(await job)
   } finally {
     inflight.delete(key)
   }

@@ -1668,7 +1668,9 @@ export function registerOpsRoute(ctx, config) {
                 cached: office.cached === true,
               })
             }
-            const preview = await renderPreview(previewAbs, resolved)
+            // v1.7.2：卡片要 1px 细线，放大浮层要 2px 粗线；同一份缓存两种线宽。
+            const previewVariant = String(body?.variant ?? '') === 'thumb' ? 'thumb' : 'zoom'
+            const preview = await renderPreview(previewAbs, resolved, previewVariant)
             if (preview.ok !== true) {
               // 200 + ok:false：前端据此显示「无法预览」并给复制 / 定位入口，不弹错误
               return json({
@@ -1685,6 +1687,7 @@ export function registerOpsRoute(ctx, config) {
               pages: Array.isArray(preview.pages) ? preview.pages : undefined,
               total: preview.total,
               cached: preview.cached === true,
+              variant: preview.variant ?? 'zoom',
               ms: preview.ms ?? 0,
             })
           }
@@ -2422,7 +2425,7 @@ export function registerOpsRoute(ctx, config) {
 
               if (process.platform === 'win32') {
                 if (mode === 'play') {
-                  // v1.7.7：直接 spawn(文件) 在 Windows 上不走文件关联 ——
+                  // v1.7.2：直接 spawn(文件) 在 Windows 上不走文件关联 ——
                   // dwg / dxf 这类非可执行文件会报 spawn EFTYPE（老板实测）。
                   // 改用 explorer.exe 打开：与下面 /select 分支同一条已验证通道，
                   // 由 explorer 按系统关联把文件交给 AutoCAD / 播放器 / 记事本。

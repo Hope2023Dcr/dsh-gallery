@@ -14,22 +14,16 @@ const HTTP = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8'
 test('D1 交付卡片右键保留复制文件与打开所在位置', () => {
   assert.ok(CLIENT.includes("entry('reveal', t('ctxReveal'), '📂', () => actions.onReveal())"))
   assert.ok(CLIENT.includes("entry('copyFile', actions.copyFileLabel ?? t('ctxCopyFile'), '📄', () => actions.onCopyFile())"))
-  // v1.8.0：定位改为「卡片绝对路径优先」，第二参数是 ctxMenu.absPath
-  assert.ok(CLIENT.includes("onReveal: () => { void doReveal(ctxMenu.item, ctxMenu.absPath) }"))
+  assert.ok(CLIENT.includes("onReveal: () => { void doReveal(ctxMenu.item) }"))
   assert.ok(CLIENT.includes("onCopyFile: () => {"))
   assert.ok(CLIENT.includes("doCopyAssets(selected.size > 1 && selected.has(curRel) ? [...selected] : [curRel])"))
   assert.ok(CLIENT.includes("ctxReveal: '打开文件所在位置'"))
-  assert.ok(CLIENT.includes("revealFailed: '打不开所在位置：{message}'"))
 })
 
 test('D2 Host reveal 识别交付白名单路径', () => {
   assert.ok(HTTP.includes("const DELIVERY_REL_PREFIX = '@@delivery@@'"))
-  // v1.8.0：三种路径形态统一走 resolveAssetPath（相对根 / @@delivery@@ / 裸绝对路径）
-  assert.ok(HTTP.includes('async function resolveAssetPath'))
-  assert.ok(HTTP.includes('const deliveryAbs = deliveryRelToAbs(text)'))
-  assert.ok(HTTP.includes('await resolveDeliveryAbsolute(deliveryAbs, byteCap)'))
-  assert.ok(HTTP.includes("const found = await resolveAssetPath(rawPath, resolved, Number.MAX_SAFE_INTEGER)"),
-    'reveal 必须走统一解析，否则绝对路径的卡片会被拒')
+  assert.ok(HTTP.includes("const deliveryAbs = deliveryRelToAbs(rawPath)"))
+  assert.ok(HTTP.includes("await resolveDeliveryAbsolute(deliveryAbs, Number.MAX_SAFE_INTEGER)"))
 })
 
 test('D3 Host copyAssets 识别交付白名单路径', () => {

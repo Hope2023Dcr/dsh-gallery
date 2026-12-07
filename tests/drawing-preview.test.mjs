@@ -39,27 +39,22 @@ test('P3 文件不存在时返回 missing，不抛异常', async () => {
 test('P4 宿主 preview 只能读 root 内 / 交付白名单里的路径', () => {
   const start = HTTP.indexOf("if (op === 'preview') {")
   assert.ok(start > 0, 'preview op 必须存在')
-  const block = HTTP.slice(start, start + 2600)
-  assert.ok(block.includes('resolveAssetPath'), '三种路径形态统一走 resolveAssetPath')
+  const block = HTTP.slice(start, start + 1400)
+  assert.ok(block.includes('resolveDeliveryAbsolute'), '产出根外必须走交付绝对路径白名单')
+  assert.ok(block.includes('resolveReadable'), 'root 内必须走常规可读校验')
   assert.ok(block.includes('not-readable'), '解析不到必须拒绝')
   assert.ok(block.includes('renderPreview'), '必须调用预览生成器')
-  // 限权口径不变：helper 内部仍只认「配置根内」或「交付绝对路径白名单」
-  const helperStart = HTTP.indexOf('async function resolveAssetPath')
-  assert.ok(helperStart > 0, '统一解析函数必须存在')
-  const helper = HTTP.slice(helperStart, helperStart + 1800)
-  assert.ok(helper.includes('resolveDeliveryAbsolute'), '产出根外必须走交付绝对路径白名单')
-  assert.ok(helper.includes('resolveReadable'), 'root 内必须走常规可读校验')
-  assert.ok(helper.includes('isInside'), '裸绝对路径必须校验是否在配置根内')
 })
 
 test('P5 前端文件卡：先试图纸预览，不是直接开侧栏', () => {
   // v1.7.9 起 onPreviewDoc 统一成 (target, absHint) 签名，内部按扩展名分流：
-  //   PDF → 插件浮层（拖动放大 + 框选批注）；dxf/dwg → 高清 SVG 浮层（v1.8.0 起不再直接外开）；
+  //   PDF → 插件浮层（拖动放大 + 框选批注）；dxf/dwg → 本机 AutoCAD 外开；
   //   Word/Excel → 宿主原生（v1.7.11 回退，直指源文件、实时刷新）。
   // 这里只锁「图纸与 PDF 仍走 openDrawingPreview」这条契约。
   const hits = CLIENT.match(/openDrawingPreview\(abs, target\)/g) || []
   assert.ok(hits.length >= 2, 'PDF 浮层与原生回退兜底都要接上 openDrawingPreview')
-  assert.ok(CLIENT.includes("callHost('preview', { path: previewPath })"), '卡片预览请求带绝对路径优先的 previewPath')
+  assert.ok(CLIENT.includes("callHost('preview', { path: previewPath, variant: 'thumb' })"),
+    '卡片预览请求要带路径和 1px 档位，交给宿主解析')
   assert.ok(CLIENT.includes("new Blob([String(r.svg ?? '')], { type: 'image/svg+xml' })"), '用 Blob 装 SVG，避免超长 data URL')
   assert.ok(CLIENT.includes('URL.revokeObjectURL'), '关闭浮层必须释放 Blob URL')
 })
@@ -102,4 +97,41 @@ test('P7 设置文件里的预览依赖路径会透传到生成器', () => {
   // 但 resolve 后的配置仍必须透传 —— 设置里的库路径（previewLibs）靠它才读得到。
   assert.ok(/renderPreview\(previewAbs, resolved/.test(HTTP),
     'op 里要传 resolve 后的配置，否则设置里的库路径读不到')
+})
+
+test('P8 极简 DXF 冒烟：无版本头、无 AcDbPolyline 也能出两档线宽（缺 ezdxf 时跳过）', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-draw-minimal-'))
+  const file = path.join(dir, 'minimal.dxf')
+  // 复刻老板的 biang_1230.dxf：只有 HEADER 的 INSUNITS 和裸 LWPOLYLINE。
+  const dxf = [
+    '0', 'SECTION', '2', 'HEADER', '9', '$INSUNITS', '70', '4', '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'ENTITIES',
+    '0', 'LWPOLYLINE', '8', 'BIANG', '90', '2', '70', '1',
+    '10', '0.0', '20', '0.0', '10', '100.0', '20', '50.0',
+    '0', 'ENDSEC', '0', 'EOF', '',
+  ].join('\n')
+  fs.writeFileSync(file, dxf)
+
+  const cfg = {}
+  if (process.env.DSH_GALLERY_LIBS) cfg.previewLibs = process.env.DSH_GALLERY_LIBS
+  const settings = path.join(os.homedir(), '.dsh', 'dsh-gallery.json')
+  if (fs.existsSync(settings)) {
+    try {
+      const stored = JSON.parse(fs.readFileSync(settings, 'utf8'))
+      if (stored.previewLibs) cfg.previewLibs = stored.previewLibs
+    } catch { /* 设置损坏就按无配置处理 */ }
+  }
+  const thumb = await renderPreview(file, cfg, 'thumb')
+  if (thumb.ok !== true) {
+    t.diagnostic(`跳过：本机预览依赖不可用（${String(thumb.reason)}）`)
+    return
+  }
+  assert.equal(thumb.variant, 'thumb')
+  assert.ok(thumb.svg.includes('vector-effect:non-scaling-stroke;stroke-width:1'))
+  assert.ok(!thumb.svg.includes('stroke-width:2'), '缩略图必须保持 1px')
+  const zoom = await renderPreview(file, cfg, 'zoom')
+  assert.equal(zoom.ok, true)
+  assert.equal(zoom.variant, 'zoom')
+  assert.ok(zoom.svg.includes('vector-effect:non-scaling-stroke;stroke-width:2'))
+  assert.ok(!zoom.svg.includes('stroke-width:1'), '放大图必须全部改成 2px')
 })

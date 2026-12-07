@@ -107,6 +107,7 @@ export function contentTypeFor(ext) {
   if (ext === '.webp') return 'image/webp'
   if (ext === '.gif') return 'image/gif'
   if (ext === '.bmp') return 'image/bmp'
+  if (ext === '.svg') return 'image/svg+xml'
   // 音视频（v0.10.1）：让浏览器 <video>/<audio> 能直接解码
   if (ext === '.mp4' || ext === '.m4v') return 'video/mp4'
   if (ext === '.webm') return 'video/webm'

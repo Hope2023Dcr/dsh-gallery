@@ -130,6 +130,18 @@ export function extractAssetInfo(logText, sessionStartMs = 0) {
   const assets = new Map()
   if (typeof logText !== 'string' || logText === '') return assets
 
+  // 2026-12-07：bash 命令常写成 `cd /c/项目 && ls -la biang_outline.svg` ——
+  // 工作目录是 POSIX 形态、文件名是裸名，下面原有的 Windows 绝对路径正则两头都抓不到。
+  // 这里把「cd 过的工作目录 + 命令里点名的裸 SVG」登记成 bashMentioned 证据。
+  // 放在 extractAssetInfo 里是为了让会话索引（全局分组）与当前对话视图共用同一把尺。
+  const normalizeCdDir = (raw) => {
+    let s = String(raw ?? '').trim().replace(/[\\/]+$/, '')
+    const posix = /^\/([A-Za-z])\/(.*)$/.exec(s)
+    if (posix) s = `${posix[1].toUpperCase()}:\\${posix[2].replace(/\//g, '\\')}`
+    try { return path.resolve(s) } catch { return '' }
+  }
+  const BARE_SVG_IN_CMD = /(?:^|[\s"'=,，:：(（])([^\s"'\\/|&;<>]*?\.svg)\b/gi
+
   const ensure = (abs) => {
     if (!assets.has(abs)) {
       assets.set(abs, { presented: false, written: false, viewed: false, bashMentioned: false, lastMs: 0 })
@@ -178,6 +190,21 @@ export function extractAssetInfo(logText, sessionStartMs = 0) {
           // 解析失败就跳过
         }
       }
+      // POSIX / Windows cd + 裸 SVG 文件名（见函数开头注释）
+      const cdMatch = /\bcd\s+["']?((?:[A-Za-z]:[\\/]|\/[A-Za-z]\/)[^\s"'&;|]+)["']?/.exec(cmdText)
+      if (cdMatch !== null) {
+        const dir = normalizeCdDir(cdMatch[1])
+        if (dir !== '') {
+          for (const m of cmdText.matchAll(BARE_SVG_IN_CMD)) {
+            const name = String(m[1] ?? '')
+            if (name === '') continue
+            const info = ensure(path.resolve(dir, name))
+            info.bashMentioned = true
+            const recMs = typeof record.time === 'number' ? record.time : 0
+            if (recMs > info.lastMs) info.lastMs = recMs
+          }
+        }
+      }
       continue
     }
 
@@ -207,6 +234,29 @@ export function extractAssetInfo(logText, sessionStartMs = 0) {
       if (isPresenter) info.presented = true
       else if (isViewer) info.viewed = true
       else info.written = true
+    }
+
+    // 2026-12-07：脚本正文里写「产出 biang_outline.svg」这类裸名时，
+    // 以 write / edit 的目标文件所在目录为基准找同名真实 SVG。
+    // 与上面 bash 的 cd 分支共用 BARE_SVG_IN_CMD，保持同一把尺。
+    if (isWriter && !isPresenter) {
+      const target = [args?.path, args?.file_path, args?.filePath, args?.target]
+        .find((v) => typeof v === 'string' && v.trim() !== '')
+      if (target !== undefined) {
+        let base = ''
+        try { base = path.dirname(path.resolve(target)) } catch { base = '' }
+        if (base !== '') {
+          const text = JSON.stringify(args)
+          for (const m of text.matchAll(BARE_SVG_IN_CMD)) {
+            const name = String(m[1] ?? '')
+            if (name === '') continue
+            const info = ensure(path.resolve(base, name))
+            info.bashMentioned = true
+            const recMs = typeof record.time === 'number' ? record.time : 0
+            if (recMs > info.lastMs) info.lastMs = recMs
+          }
+        }
+      }
     }
   }
 
@@ -282,7 +332,7 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
         relPath: '@@delivery@@' + encodeURIComponent(abs),
         name: path.basename(abs),
         extension: ext,
-        mediaType: VIDEO_EXTS.includes(ext) ? 'video' : 'image',
+        mediaType: VIDEO_EXTS.includes(ext) ? 'video' : (VIEW_IMAGE_EXTS.has(ext) ? 'image' : 'file'),
         size: st.size,
         mtime: st.mtimeMs,
         width,
@@ -396,7 +446,13 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
 
   // 脚本把输出路径写在 write/edit 的 content 里，或在 bash/ops_bash 命令行里；
   // extractAssetInfo 只看结构化字段，读不到这一层。这里解析 arguments 后递归取字符串。
-  const RAW_OUT_RE = /[A-Za-z]:\\[^\s"'|&;<>()*?]+?\.(?:png|jpg|jpeg|webp|gif|bmp|avif|tif|tiff|mp4|webm|mov|m4v|mkv|avi|ogv|mp3|wav|m4a|aac|flac|ogg|oga|opus|wma|py|json|md|txt|csv|dxf|dwg|pdf|zip)/gi
+  const RAW_OUT_RE = /[A-Za-z]:\\[^\s"'|&;<>()*?]+?\.(?:png|jpg|jpeg|webp|gif|bmp|svg|avif|tif|tiff|mp4|webm|mov|m4v|mkv|avi|ogv|mp3|wav|m4a|aac|flac|ogg|oga|opus|wma|py|json|md|txt|csv|dxf|dwg|pdf|zip)/gi
+  // 2026-12-07：脚本常在 write 的代码正文 / bash 命令行里只写「biang_outline.svg」
+  // 这种裸文件名（不带 Windows 绝对路径），RAW_OUT_RE 看不见。老板实测点名这类
+  // 文件也算产出，所以单独收集裸 SVG 名，下面按会话工作目录解析、真实存在才算。
+  // 只收 svg，避免把代码里 import 的 py/js 名字一起吸进来。
+  const BARE_SVG_RE = /(?:^|[\s"'=,，:：(（])([^\s"'\\/|&;<>]*?\.svg)\b/gi
+  const bareSvgNames = new Set()
   const collectArgStrings = (value, out) => {
     if (typeof value === 'string') { out.push(value); return }
     if (Array.isArray(value)) { for (const v of value) collectArgStrings(v, out); return }
@@ -422,6 +478,10 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
         let abs
         try { abs = path.resolve(m[0]) } catch { continue }
         add(produced, abs, { category: 'intermediate', origin: 'produced' })
+      }
+      for (const m of text.matchAll(BARE_SVG_RE)) {
+        const name = String(m[1] ?? '')
+        if (name !== '') bareSvgNames.add(name)
       }
     }
   }
@@ -458,6 +518,15 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
   }
   for (const { dir, at } of extractCommandWorkDirs(logText).values()) rememberDir(dir, at, true)
   for (const abs of [...produced.keys(), ...references.keys()]) rememberDir(path.dirname(abs), 0, false)
+
+  // 2026-12-07：裸 SVG 文件名只在会话工作目录里找同名真实文件，找不到就不收。
+  // 范围被 workDirs 钉死（会话 cwd / 命令 cd 过 / 已认产物的父目录），
+  // 不会把用户手工拷进来的其他目录里的同名文件误当产出。
+  for (const info of workDirs.values()) {
+    for (const name of bareSvgNames) {
+      add(produced, path.join(info.dir, name), { category: 'intermediate', origin: 'produced' })
+    }
+  }
 
   let scanned = 0
   for (const info of workDirs.values()) {
@@ -1500,7 +1569,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   const isSession = scope === 'session'
   // 页码从 1 开始；非法值一律回到第 1 页
   const currentPage = Math.max(1, Math.trunc(Number(page) || 1))
-  // 图片格式永远排除在文件画廊之外；防止用户配置误把图片塞进来
+  // 图片格式永远排除在文件画廊之外；防止用户配置误把图片塞进来。
+  // 2026-12-07：SVG 不在此列 —— 老板拍板归文件类，点击走宿主原生右侧栏。
   const extraImageEx = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.avif', '.ico'])
   // 音视频同样不能混进文件画廊（v0.10.1）：音视频有自己的画廊
   const mediaEx = new Set(opts.mediaExtensions)
@@ -2501,7 +2571,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     // v1.6.8：当前对话专属的只读交付分区（全局视图恒为空）
     delivered: isSession ? delivered.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
     // 2026-12-02：Agent 读过但没有写出证据的文件，单独给「引用资料」分区
-    // v1.7.5：引用类隐藏后不再展示（删除=隐藏），与文件画廊主列表同一套 hiddenSet。
+    // v1.7.2：引用类隐藏后不再展示（删除=隐藏），与文件画廊主列表同一套 hiddenSet。
     referenced: isSession ? referenced.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
     total,
     // 2026-12-02：本对话「本次产出」里属于当前画廊类型的条数。
@@ -2509,7 +2579,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     // 前端把两者相加显示「62 / 62 条」，交付分区本身不分页。
     // 2026-12-03：全局分支还要算上历史对话的产出根外交付（globalHistoryDeliveries），
     // 否则它们进了 groups 的 files 却不进这里，组内之和会大于「总数 + 交付」。
-    // v1.7.5：引用资料的「删除」= 隐藏 = 取消展示。delivered / referenced 走的是
+    // v1.7.2：引用资料的「删除」= 隐藏 = 取消展示。delivered / referenced 走的是
     // @@delivery@@ 虚拟路径，原来直接返回、没过 hiddenSet，导致隐藏写了设置但刷新后照样出现。
     // 这里按 relPath 精确过滤（文件仍在磁盘上，只是不列出），deliveredAbsSet 不动，
     // 避免隐藏后从分区消失却又从主列表冒出来。
