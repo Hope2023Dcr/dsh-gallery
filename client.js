@@ -27,7 +27,7 @@ const MEDIA_ROUTE = '/api/dsh-gallery/media'
  * 交付 / 引用分区（产出根外）不走 host 扩展名白名单，这里按黑名单再挡一道：
  * 代码 / 脚本 / 二进制 / 模型权重 / 各类锁文件与临时文件一律不进面板。
  */
-// 2026-12-07 v1.7.2：正则里**去掉 obj** —— 与 Host 的 MACHINE_FILE_EXTS 同一口径。
+// 2026-12-07 v1.7.13：正则里**去掉 obj** —— 与 Host 的 MACHINE_FILE_EXTS 同一口径。
 // .obj 是 Wavefront 三维模型（老板的 biang_1230.obj），不是编译中间产物
 // （那类文件叫 .o，仍在清单里）。前端这层原本会把 obj 从交付/引用清单里滤掉，
 // 于是「资产台扫到了但列表里没有」。
@@ -36,7 +36,7 @@ const DG_MACHINE_FILE_RE = /\.(json|jsonl|ndjson|py|pyd|pyc|ipynb|js|mjs|cjs|ts|
 const DG_TEXT_PREVIEW_EXTS = new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', '.html', '.htm', '.scr', '.lsp', '.bas'])
 
 /**
- * Office 文档扩展名：走插件自己的文档浮层（v1.7.2）。
+ * Office 文档扩展名：走插件自己的文档浮层（v1.7.9）。
  *
  * 宿主原生确实有 office / excel 渲染器（也认这些扩展名），但那边是 canvas 只读渲染，
  * 没有插件的框选批注层，而图片查看器有。老板要求 office / excel / pdf 三者
@@ -81,13 +81,13 @@ const DG_FTYPE_BY_EXT = new Map([
   ['.ppt', 'ppt'], ['.pptx', 'ppt'], ['.pps', 'ppt'], ['.ppsx', 'ppt'],
   ['.pdf', 'pdf'],
   // 2026-12-07：STL 与 CAD 同色（图纸类）—— 老板要求「按 CAD 文件的方式处理」。
-  // v1.7.2：OBJ / DAE 跟进，同样是三维模型 → 图纸色。
+  // v1.7.13：OBJ / DAE 跟进，同样是三维模型 → 图纸色。
   ['.dxf', 'drawing'], ['.dwg', 'drawing'], ['.stl', 'drawing'],
   ['.obj', 'drawing'], ['.dae', 'drawing'], ['.skp', 'drawing'],
 ])
 
 /**
- * v1.7.2：三维网格格式（STL / OBJ / DAE）。
+ * v1.7.13：三维网格格式（STL / OBJ / DAE）。
  *
  * 三者走完全相同的链路：文件画廊收录 → 宿主 preview op 出 SVG 剪影 →
  * 点击进插件浮层 → 右键「用本机程序打开」。宿主原生都打不开，
@@ -1301,6 +1301,14 @@ async function encodeMaskPngBytes(imageData, width, height) {
       openWithAppOk: '已交给本机程序打开',
       openWithAppFailed: '打开失败：{message}',
       noPreviewCopied: '此文件暂不支持预览，可右键用对应软件打开',
+      // 2026-12-09：批量下载图库（技能一次抓几百张图 → 只展示文件夹，不逐张占位）
+      batchFolderTitle: '批量下载图库',
+      batchFolderMeta: '{dirs} 个文件夹 · {count} 张 · {size}',
+      batchFolderHint: '按文件夹归档，不计入图片数 · 点「打开文件夹」用资源管理器查看',
+      batchFolderOpen: '打开文件夹',
+      batchFolderPending: '等待图片写入…',
+      batchFolderOpened: '已在资源管理器打开',
+      batchFolderFailed: '打开失败，可复制路径后手动打开',
       ctxCopy: '写进输入框',
       ctxDelete: '删除文件',
       ctxDeleteSelected: '删除选中的 {n} 个文件',
@@ -1870,6 +1878,13 @@ async function encodeMaskPngBytes(imageData, width, height) {
       openWithAppOk: 'Opened with default app',
       openWithAppFailed: 'Could not open: {message}',
       noPreviewCopied: 'Preview unavailable for this file; right-click to open it with an app',
+      batchFolderTitle: 'Downloaded library',
+      batchFolderMeta: '{dirs} folders · {count} images · {size}',
+      batchFolderHint: 'Grouped by folder and not counted as images — use "Open folder" to browse in Explorer.',
+      batchFolderOpen: 'Open folder',
+      batchFolderPending: 'Waiting for images…',
+      batchFolderOpened: 'Opened in Explorer',
+      batchFolderFailed: 'Could not open the folder',
       ctxCopy: 'Write into chat input',
       ctxDelete: 'Delete file',
       ctxDeleteSelected: 'Delete {n} selected files',
@@ -2776,6 +2791,93 @@ async function encodeMaskPngBytes(imageData, width, height) {
 }
 .dg-status { color: var(--dsw-alias-label-secondary); padding: 16px 4px; text-align: center; }
 .dg-error { color: var(--dsw-alias-state-error-primary); }
+/* 2026-12-09：批量下载图库 —— 一个目录一张卡，图片不逐张进列表 */
+.dg-batchFolders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+.dg-batchFoldersHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.dg-batchFoldersTitle {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+}
+.dg-batchFoldersHint {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dg-batchFoldersList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dg-batchFolderCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+}
+.dg-batchFolderCard:hover { border-color: var(--dsw-alias-border-l2); }
+.dg-batchFolderIcon { font-size: 22px; line-height: 1; }
+.dg-batchFolderBody { flex: 1 1 auto; min-width: 0; }
+.dg-batchFolderName {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dg-batchFolderMeta {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  margin-top: 2px;
+}
+.dg-batchFolderPath {
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 路径从尾部开始省略：保住最后两级目录名，前面被截 */
+  direction: rtl;
+  text-align: left;
+}
+.dg-batchFolderOpen {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  cursor: pointer;
+  appearance: none;
+  font-family: inherit;
+}
+.dg-batchFolderOpen:hover {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-primary);
+}
+.dg-batchFolderOpen:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
 .dg-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
@@ -3706,7 +3808,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-drawingImg { max-width: 100%; max-height: 100%; display: block; }
 /* PDF 每页一张 PNG，竖排；页面本身给白底和投影，翻页感更接近阅读器。
    高度交给内容撑开（不再 100% + 自己滚），这样父层才能整页滚动、缩放时才不打架 */
-/* v1.7.2 文档浮层批注：标记框叠在页面上，页内归一化坐标 */
+/* v1.7.9 文档浮层批注：标记框叠在页面上，页内归一化坐标 */
 .dg-docAnnotBox {
   position: absolute;
   border: 2px solid #ff8a3d;
@@ -7441,13 +7543,13 @@ ${absPath}
       // 同名的两份文件，只靠 relPath 拼出来的路径会指错地方（PPT「打开位置」跳文档的根因之一）。
       const previewPath = typeof absPath === 'string' && absPath !== '' ? absPath : item.relPath
       const cardExt = rawExt === '' ? '' : (rawExt.startsWith('.') ? rawExt : '.' + rawExt)
-      // v1.7.2：office / excel 也算文档卡 —— 原来只认 dxf/dwg/pdf，
+      // v1.7.9：office / excel 也算文档卡 —— 原来只认 dxf/dwg/pdf，
       // xlsx / docx 被当图片卡走 <img> 取图（必然失败，卡片空白），
       // 点击又落到图片查看器，预览内容永远出不来。
-      // v1.7.2（老板拍板）：Word/Excel 预览退回宿主原生，卡片侧仍按文档卡处理 ——
+      // v1.7.11（老板拍板）：Word/Excel 预览退回宿主原生，卡片侧仍按文档卡处理 ——
       // 卡片只显示类型占位，点击由 onPreviewDoc 走宿主原生预览（直指源文件、实时刷新）。
       // 2026-12-07：STL 也是文档卡 —— 宿主原生打不开，卡片缩略图由插件渲 SVG 剪影。
-      // v1.7.2：OBJ / DAE 一并按文档卡处理（DG_MESH_EXTS 统一判定）。
+      // v1.7.13：OBJ / DAE 一并按文档卡处理（DG_MESH_EXTS 统一判定）。
       const isDocCard = cardExt === '.dxf' || cardExt === '.dwg' || DG_MESH_EXTS.has(cardExt)
         || cardExt === '.pdf' || DG_OFFICE_EXTS.has(cardExt)
       const isTextCard = DG_TEXT_PREVIEW_EXTS.has(cardExt)
@@ -7507,7 +7609,7 @@ ${absPath}
                 setState({ status: 'textready', snippet })
                 return
               }
-              // v1.7.2：卡片用 1px 细线基准；点开放大时同一张图按 2px 重出。
+              // v1.7.7：卡片用 1px 细线基准；点开放大时同一张图按 2px 重出。
               const r = await callHost('preview', { path: previewPath, variant: 'thumb' })
               if (cancelledDoc) return
               if (r?.ok !== true) { setState({ status: 'doc' }); return }
@@ -12039,7 +12141,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 不挡一下就成了「想关菜单，结果预览也没了」。用一个小时间窗把这一下吃掉。
        */
       const previewMenuClosedAt = React.useRef(0)
-      // v1.7.2：文档浮层的矩形框选批注（PDF / Office / Excel 共用一套）。
+      // v1.7.9：文档浮层的矩形框选批注（PDF / Office / Excel 共用一套）。
       // 坐标契约与图片查看器一致：页内归一化 0–1，形状固定 rect。
       // 标记模式开关是必须的：浮层里左键拖 = 平移，两种手势会打架，
       // 跟图片查看器一样先进「标记模式」再画。
@@ -12290,10 +12392,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           '.doc', '.docx', '.xls', '.xlsx',
         ])
         const isOfficeDoc = OFFICE_PREVIEW_EXTS.has(ext)
-        // v1.7.2（老板拍板）：Word/Excel 常规走宿主原生预览 —— 直指源文件、改动实时刷新。
+        // v1.7.11（老板拍板）：Word/Excel 常规走宿主原生预览 —— 直指源文件、改动实时刷新。
         // 这里只留 PDF / 图纸 / 文本，加上「宿主读不了的大文件」这条兜底。
         // 2026-12-07：STL 与 DXF / DWG 同级 —— 浮层里显示宿主渲的 SVG 剪影。
-        // v1.7.2：OBJ / DAE 同样进浮层（DG_MESH_EXTS）。
+        // v1.7.13：OBJ / DAE 同样进浮层（DG_MESH_EXTS）。
         if (!isTextFile && !isOfficeDoc && ext !== '.dxf' && ext !== '.dwg'
           && !DG_MESH_EXTS.has(ext) && ext !== '.pdf') return false
         const title = String(item?.name ?? '')
@@ -12331,7 +12433,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         setDrawingPreview({ ...base, status: 'loading', urls: [], total: 0, message: '' })
         // 换一张图纸就回到 100%：沿用上一张的缩放/平移，会让人以为新图没画全。
         resetDrawingView()
-        // v1.7.2：换文档时清掉上一份的批注（批注按当前文档记，不跨文档混用）。
+        // v1.7.9：换文档时清掉上一份的批注（批注按当前文档记，不跨文档混用）。
         setDocAnnotMode(false)
         setDocAnnots([])
         setDocAnnotDraft(null)
@@ -12522,7 +12624,26 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [t, showPasteNotice])
 
       /**
-       * 用本机程序打开（v1.7.2 起叫「用 AutoCAD 打开」，v1.7.1 扩到所有文件）。
+       * 2026-12-09：打开「批量下载图库」文件夹。
+       *
+       * 走 host 的 openDir（不是 reveal）—— reveal 只认文件，目录会被判不可读。
+       * host 侧还有白名单：只认本次扫描下发过的图库目录。
+       */
+      const doOpenBatchFolder = React.useCallback(async (folder) => {
+        const abs = String(folder?.absPath ?? '')
+        if (abs === '') return
+        try {
+          const payload = await callHost('openDir', { path: abs })
+          if (payload?.ok === false) throw new Error(payload?.error?.message ?? t('errorTitle'))
+          showPasteNotice('ok', t('batchFolderOpened'))
+        } catch (error) {
+          console.error('dsh-gallery: 打开图库文件夹失败', error)
+          showPasteNotice('fail', t('batchFolderFailed'))
+        }
+      }, [t, showPasteNotice])
+
+      /**
+       * 用本机程序打开（v1.7.6 起叫「用 AutoCAD 打开」，v1.7.1 扩到所有文件）。
        * 复用 host 现成的 reveal mode=play —— explorer 按系统关联把文件交给
        * AutoCAD / PowerPoint / WPS / PS / 播放器，插件不碰进程参数。
        */
@@ -12550,7 +12671,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [t, showPasteNotice, isDrawingItem])
 
       /**
-       * v1.7.2：文档浮层的矩形框选批注。
+       * v1.7.9：文档浮层的矩形框选批注。
        *
        * 为什么自己实现、而不是复用图片查看器的 AnnotationLayer：
        *   图片那边的批注挂在 <img> 上，依赖查看器的 pan/zoom 状态与弹窗编辑流程；
@@ -12656,7 +12777,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       }, [docAnnotEditing, docAnnots, drawingPreview, t])
 
       /**
-       * v1.7.2：SVG 归文件类 —— 点击直连宿主原生右侧栏（openResource 直指源文件、
+       * v1.7.8：SVG 归文件类 —— 点击直连宿主原生右侧栏（openResource 直指源文件、
        * 保留实时刷新）。原来它落进 openDrawingPreview，但那个只认 dxf/dwg/pdf/text，
        * 对 svg 直接 return false，表现就是「点击放大查看没反应」。
        */
@@ -12677,13 +12798,13 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }
       }, [sessionId])
 
-      /** v1.7.2：图纸一律外开；PDF / 文本仍走浮层；SVG 走宿主原生右侧栏。 */
+      /** v1.7.6：图纸一律外开；PDF / 文本仍走浮层；SVG 走宿主原生右侧栏。 */
       const openDrawingOrExternal = React.useCallback((abs, item) => {
         const ext = String(item?.extension ?? '').toLowerCase().replace(/^\./, '')
         if (ext === 'svg' && openNativePreview(abs, item)) return true
         // 2026-12-07：STL 按老板要求「像 CAD 一样」—— 先进插件浮层看剪影，
         // 渲不出来才退回本机关联软件（SketchUp / 3D 查看器），保证点了总有反应。
-        // v1.7.2：OBJ / DAE 同一分支。
+        // v1.7.13：OBJ / DAE 同一分支。
         if (DG_MESH_EXTS.has('.' + ext)) {
           if (openDrawingPreview(abs, item)) return true
           void doOpenExternal(item)
@@ -12703,7 +12824,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 2026-11-25：批量选中时一次删完全部 —— Host 的 delete 接受 paths 数组，
        * 单条只是长度 1 的特例，两侧不再有两套逻辑。
        */
-      // v1.7.2：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
+      // v1.7.5：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
       // 批量混选时在这里分流：引用类走 hide，产出 / 素材才走真删，绝不误删外部文件。
       const isDeliveryItem = (it) => String(it?.relPath ?? '').startsWith('@@delivery@@') && it?.origin !== 'produced'
       const doDelete = React.useCallback(async () => {
@@ -14294,7 +14415,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             : (typeof target?.absPath === 'string' && target.absPath !== ''
               ? target.absPath
               : buildAbsPath(data === null ? '' : data.root, String(target?.relPath ?? '')))
-          // v1.7.2：SVG 直连宿主原生右侧栏 —— 不依赖 documentPreviews 注册表，
+          // v1.7.8：SVG 直连宿主原生右侧栏 —— 不依赖 documentPreviews 注册表，
           // 也绝不落进插件浮层（那个只认 dxf/dwg/pdf，svg 会「点了没反应」）。
           const fileExt = String(target?.extension ?? '').toLowerCase().replace(/^\./, '')
           if (fileExt === 'svg' && openNativePreview(abs, target)) return
@@ -14303,7 +14424,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           // 一律调宿主右侧栏的 documentpreview 打开（有正规的 markdown 渲染、翻页缩放）；
           // 宿主打不开的（dxf / dwg 图纸等）才走插件自己的浮层。
           //
-          // v1.7.2：判定对齐宿主 document tab 的真实逻辑（读 app.asar 确认）：
+          // v1.7.3：判定对齐宿主 document tab 的真实逻辑（读 app.asar 确认）：
           //   宿主 candidates(path) 只返回「显式声明扩展名」的渲染器；txt 靠的是
           //   textBodyDefinition（extensions: []）兜底，candidates 对它返回空。
           //   宿主 tab 的真实判定是：匹配到渲染器 → 用它；否则只要不是 unviewable
@@ -14314,7 +14435,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           const ext = (fileName.match(/\.([^.]+)$/)?.[1] ?? '').toLowerCase()
           // 图纸：宿主没有矢量渲染器，走插件自己的高清 SVG 浮层。
           // 2026-12-07：STL 并入图纸链路（宿主原生打不开，插件出剪影 + 可外开）。
-          // v1.7.2：OBJ / DAE 与 STL 同级，同一套浮层 + 外开。
+          // v1.7.13：OBJ / DAE 与 STL 同级，同一套浮层 + 外开。
           const DRAWING_EXTS = new Set(['dxf', 'dwg', 'stl', 'obj', 'dae'])
           // v1.7.1（老板第三轮）：左键统一进「放大预览」。
           // 图纸不再直接甩给 AutoCAD —— 先进插件浮层的高清图（滚轮放大 / 拖动 / 框选批注），
@@ -14349,9 +14470,9 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           if (OFFICE_EXTS.has(ext) && Number(target?.size ?? 0) > 50 * 1024 * 1024) {
             if (openDrawingPreview(abs, target)) return
           }
-          // v1.7.2（老板拍板，2026-12-04）：只给 PDF 加拖动放大，Word/Excel 不加。
+          // v1.7.11（老板拍板，2026-12-04）：只给 PDF 加拖动放大，Word/Excel 不加。
           //
-          // 之前 v1.7.2 把 Office/Excel 也劫持到插件浮层，代价是丢掉了宿主原生预览
+          // 之前 v1.7.9 把 Office/Excel 也劫持到插件浮层，代价是丢掉了宿主原生预览
           // 最要紧的能力：原生那边 openResource(address) 直接指向源文件，宿主带着
           // revision/reload 机制盯着文件，源文件一改预览就跟着刷新；而插件浮层是
           // 「源文件 → PDF → PNG 静态快照」，源文件改了画面是死的，实时互动没了。
@@ -14372,7 +14493,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'wmv', 'm4v',
             'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'wma', 'opus',
             'zip', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar', 'tar', 'jar',
-            // v1.7.2：doc/docx/ppt/pptx 与 xls/xlsx 由宿主 office / excel 渲染器认领
+            // v1.7.8：doc/docx/ppt/pptx 与 xls/xlsx 由宿主 office / excel 渲染器认领
             // （读 app.asar 的 documentpreview 注册表确认），不能算 unviewable ——
             // 否则注册表虽然匹配到、判定却把它们踢回插件兜底（复制路径），预览一片空白。
             // odt/ods/odp 宿主确实没有渲染器，仍留在清单里。
@@ -14424,6 +14545,53 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           showPasteNotice('ok', t('noPreviewCopied'))
         },
       })
+
+      /**
+       * 2026-12-09：批量下载图库目录卡。
+       * 当前对话平铺视图、当前对话空态、全局分组视图三处共用同一份渲染。
+       * 🔴 必须定义在整个分支链之外：v1.7.17 曾放进 `if (useGroups)` 块，
+       *    切到当前对话时块级 const 不可见 → 面板崩掉（v1.7.18 修）；
+       *    v1.7.18 又发现 0 条时空态分支提前返回、卡仍不显示，故再提到这里。
+       */
+      const renderBatchFolders = (folders) => {
+        const list = kind === 'image' && Array.isArray(folders)
+          ? folders.filter((f) => f && typeof f.absPath === 'string')
+          : []
+        return list.length > 0
+          ? h('div', { className: 'dg-batchFolders', key: 'batchFolders' }, [
+              h('div', { className: 'dg-batchFoldersHead', key: 'head' }, [
+                h('span', { className: 'dg-batchFoldersTitle', key: 'title' }, t('batchFolderTitle')),
+                h('span', { className: 'dg-batchFoldersHint', key: 'hint' }, t('batchFolderHint')),
+              ]),
+              h('div', { className: 'dg-batchFoldersList', key: 'list' },
+                list.map((folder) => h('div', {
+                  className: 'dg-batchFolderCard',
+                  key: folder.absPath,
+                  title: folder.absPath,
+                  'data-gallery-batch-folder': '1',
+                }, [
+                  h('span', { className: 'dg-batchFolderIcon', key: 'icon', 'aria-hidden': 'true' }, '📁'),
+                  h('div', { className: 'dg-batchFolderBody', key: 'body' }, [
+                    h('div', { className: 'dg-batchFolderName', key: 'name' }, String(folder.name ?? '')),
+                    h('div', { className: 'dg-batchFolderMeta', key: 'meta' }, Number(folder.imageCount) > 0
+                      ? format(t('batchFolderMeta'), {
+                          dirs: String(Number(folder.imageDirs ?? folder.subDirs) || 0),
+                          count: String(Number(folder.imageCount) || 0),
+                          size: formatBytes(Number(folder.bytes) || 0),
+                        })
+                      : t('batchFolderPending')),
+                    h('div', { className: 'dg-batchFolderPath', key: 'path' }, String(folder.absPath)),
+                  ]),
+                  h('button', {
+                    type: 'button',
+                    className: 'dg-batchFolderOpen',
+                    key: 'open',
+                    onClick: () => { void doOpenBatchFolder(folder) },
+                  }, t('batchFolderOpen')),
+                ]))),
+            ])
+          : null
+      }
 
       let body
       if (view.status === 'loading') {
@@ -14482,7 +14650,10 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             onPaste: onBodyPaste,
             onContextMenu: onBodyContextMenu,
           }, [
-            h('p', { className: 'dg-status' }, emptyText),
+            h('p', { className: 'dg-status', key: 'empty' }, emptyText),
+            // v1.7.19：0 条时这条分支提前返回，目录卡必须在这里也画一份，
+            // 否则「当前对话」只看到「未记录本对话产出」，抓图目录完全找不到。
+            renderBatchFolders(data?.scan?.batchFolders),
           ]),
         ])
       } else {
@@ -14845,9 +15016,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         ])
                       : null,
                     h('div', { className: 'dg-groupBody', key: 'body' }, [
+                      // v1.7.20：全局里的「当前对话」组要与「当前对话」视图内容一致 ——
+                      // 0 张资产时同样先给出那句说明，再接同一张目录卡。
+                      group.isCurrent === true && allFiles.length === 0
+                        ? h('div', { className: 'dg-status', key: 'scopeEmpty' }, t('scopeUnknown'))
+                        : null,
+                      renderBatchFolders(group.batchFolders),
                       visibleFiles.length > 0
                         ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}`, key: 'grid' },
                             visibleFiles.map((f) => cardFor(f, headKey, visibleFiles, group, groupNameCounts)))
+                        : Array.isArray(group.batchFolders) && group.batchFolders.length > 0 ? null
                         : h('div', { className: 'dg-groupEmpty', key: 'empty' },
                             allFiles.length > 0
                               ? h('button', {
@@ -15132,6 +15310,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           ])
         : null
 
+        /**
+         * 2026-12-09：批量下载图库。
+         *
+         * 技能一次抓几百张图（老板那批 31 个案例 / 403 张 / 168 MB），逐张进图片资产
+         * 会把面板塞满、真正的产出被淹没。这里改成「一个目录一张卡」：
+         * 图片本身一条也不进列表，卡上给张数 / 体积 / 路径 + 「打开文件夹」，
+         * 由资源管理器去浏览。只在图片视图、且只在当前对话有这项数据。
+         */
+        const batchFolderNode = renderBatchFolders(data?.scan?.batchFolders)
+
         // 网格区外面包一层定位容器，右侧放滚动辅助列（无滚轮场景用）
         body = h('div', {
           className: 'dg-bodyWrap',
@@ -15153,6 +15341,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             marqueeNode,
             deliveredSectionNode,
             referencedSectionNode,
+            batchFolderNode,
             (visibleItems.length > 0
 
               ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}${kind === 'media' ? ' dg-mediaGrid' : ''}`, key: 'grid' }, kind === 'media' ? mediaGridChildren : gridChildren)
@@ -15397,7 +15586,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                       }, '+'),
                     ])
                   : null,
-                // v1.7.2：标记模式开关。浮层里左键拖 = 平移，框选批注要另开一个模式，
+                // v1.7.9：标记模式开关。浮层里左键拖 = 平移，框选批注要另开一个模式，
                 // 两种手势不能同时占用左键拖动（跟图片查看器进入「标注」的做法一致）。
                 drawingPreview.mode === 'pdf'
                   ? h('button', {
@@ -15635,7 +15824,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                         : null,
                       // 2026-12-07：三维文件是剪影预览，不是可旋转的完整 3D ——
                       // 明确告诉老板「这是正视剪影」，并就地给一个「用本机程序打开」的出口。
-                      // v1.7.2：STL / OBJ / DAE 共用这条提示。
+                      // v1.7.13：STL / OBJ / DAE 共用这条提示。
                       DG_MESH_EXTS.has(drawingPreview.extension)
                         ? h('span', { key: 'stlTip' }, t('stlPreviewTip'))
                         : null,
@@ -16052,7 +16241,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                     },
                   }
                 : {}),
-              // v1.7.2：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
+              // v1.7.5：引用资料的「删除」= 取消展示（只写隐藏列表，不碰原文件）。
               // 保留删除按钮，点了直接走 doHide（带撤销）；改标签仍屏蔽；标记（批注 / 区域）照常开放。
               ...(ctxMenu.isDelivery === true
                 ? {
@@ -16685,7 +16874,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       apply(ctx) {
         ctxRef.current = ctx
         ctx.effect(() => () => { ctxRef.current = null }, 'dsh-gallery: context handle')
-        // v1.7.2：诊断期往 body 插过黄条 div，代码清了但已插入的节点不会自动消失，
+        // v1.7.4：诊断期往 body 插过黄条 div，代码清了但已插入的节点不会自动消失，
         // 热重载/Ctrl+R 有时不拆它。插件加载时主动清一次残留。
         ctx.effect(() => {
           try {

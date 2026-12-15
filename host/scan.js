@@ -15,7 +15,7 @@ import { readHiddenList, readHiddenSessions, resolveOptions } from './settings.j
 import { readLabels, LABEL_CATEGORIES } from './labels.js'
 import { readFrames } from './frames.js'
 import { buildSessionIndex, readSessionStates, sessionIndexCacheFileFor } from './session-index.js'
-import { rememberDeliveryPaths } from './media.js'
+import { rememberBatchFolders, rememberDeliveryPaths } from './media.js'
 import { getCachedSize, initSizeCache, maybeFlushSizeCache, setCachedSize } from './size-cache.js'
 
 /**
@@ -839,6 +839,248 @@ export function extractCommandWorkDirs(logText) {
 
 
 /**
+ * 批量下载图库（v1.7.14，2026-12-09 老板需求）。
+ *
+ * 问题：技能批量抓图（一次 31 个案例 / 403 张 / 168 MB）——
+ *   ① 逐张进图片资产会让面板又满又卡，真正要的产出被淹没；
+ *   ② 这些图本来就不该算「产出图片」，它们是**一批下载素材**。
+ *
+ * 老板定的做法：在抓图开始时就把**存放图片的那个文件夹**展示出来，
+ * 给一个「用资源管理器打开」的按钮，引导去本机看。
+ *
+ * 所以这里**不收录任何图片条目**，只产出「目录卡」：
+ *   目录从命令证据来（`$out="D:\…"` + `--out $out` / `--out "D:\…"` / `cd "D:\…"`，
+ *   且命令里含下载·抓取·采集类关键词），再用「递归图片数 ≥ 阈值」确认它真是图库。
+ *
+ * 为什么不能只靠「目录里图片多」：产出根里正常的批量出图也是几百张，
+ * 一旦按数量折叠就会把真产出也藏起来。命令证据把范围锁死在「下载来的」。
+ */
+export const BATCH_FOLDER_MIN_IMAGES = 12
+/**
+ * 刚发起的下载命令给一段宽限期（30 分钟）。
+ * 老板要的是「抓图一开始就能看到那个文件夹」—— 命令刚跑起来时目录里可能还只有
+ * 几张图，按 12 张的阈值会被挡在门外。宽限期内只要有目录就先出卡（标「等待图片写入」），
+ * 过期的空目录不再露面。
+ */
+const BATCH_FOLDER_FRESH_MS = 30 * 60 * 1000
+/** 目录名像不像「图库」。0 张的空目录靠它判断该不该先占位。 */
+const BATCH_LIB_NAME_RE = /图库|图片|截图|照片|images?|photos?|pics?|pictures?|gallery|素材/i
+const BATCH_FOLDER_MAX_FILES = 6000
+const BATCH_FOLDER_MAX_DEPTH = 5
+const BATCH_FOLDER_MAX_DIRS = 6
+const BATCH_FOLDER_STAT_CONCURRENCY = 64
+const BATCH_IMAGE_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif', '.heic', '.tif', '.tiff',
+])
+
+/**
+ * 命令必须像「在下载 / 抓取图片」——只说 `--out` 的普通脚本不算。
+ *
+ * 2026-12-09：`collect` 用 `\b` 收紧。原先裸词 `collect` 会被 `import collections`
+ * 命中 —— 老板那条 `cd default-workspace && python -c "import collections …"`
+ * 明明只是在读统计，却被当成抓图命令，工作目录被误收成「图库卡」（里面有 19 张测试图）。
+ * 真正的抓图脚本 `collect.py` / `--collect` 仍然命中（`.` / 行尾都是词边界）。
+ */
+const BATCH_HINT_RE = /download-images|--download|\bdownload\b|下载|抓取|采集|爬取|\bcollect\b|\bfetch\b|\bscrape\b|\bcrawl\b|\bimages?\b|图片/i
+/**
+ * `cd` 兜底专用：**只认明确的下载动作**，不能靠泛泛的「图片 / Image」字样。
+ * 老板 12-08 那批命令全是 `cd default-workspace && python -c "from PIL import Image …"`，
+ * `Image` 命中 `\bimages?\b`、打印语句里有「图片 19 张」，于是脚本工作目录
+ * 被误当成图库卡（里面正好 19 张测试图）。真正的抓图链路走 `--out`，
+ * 不受这道更严的门槛影响。
+ */
+const BATCH_CD_DOWNLOAD_RE = /download-images|--download|\bdownload\b|下载|抓取|采集|爬取|\bcollect\b|\bfetch\b|\bscrape\b|\bcrawl\b/i
+/** `--out X` / `--output X` / `-o X`，值可能是引号路径、`$var` 或裸路径。 */
+const BATCH_OUT_RE = /(?:--(?:out|output|outdir|dir|dest|destination)\s+|(?:^|\s)-o\s+)("[^"]+"|'[^']+'|\$[A-Za-z_]\w*|[^\s|&;)]+)/gi
+/** pwsh / bash 变量赋值：`$out="D:\…"`、`OUT=/path`。 */
+const BATCH_VAR_RE = /(?:^|[\s;&|(])\$?([A-Za-z_]\w*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s;&|)]+))/g
+const BATCH_CD_RE = /\bcd\s+["']?([A-Za-z]:[\\/][^"'\s;|&]+|\/[A-Za-z][\\/][^"'\s;|&]+)["']?/g
+
+/**
+ * 目录能不能当「批量图库卡」。
+ *
+ * 与 isScannableOutsideDir 的区别：**允许在扫描根内**（图库常常就落在产出根下），
+ * 但同样拒绝系统目录、临时目录、下载 / 桌面、node_modules、盘根与家目录本身。
+ */
+export function isBatchFolderUsable(dir) {
+  let abs = ''
+  try { abs = path.resolve(String(dir)) } catch { return false }
+  const norm = abs.replace(/\\/g, '/').toLowerCase()
+  const segs = norm.split('/').filter((s) => s !== '' && s !== ':')
+  // 至少「盘:/目录/子目录」三层 —— 盘根和 C:/Users 不是图库
+  if (segs.length < 3) return false
+  if (/^[a-z]:\/users\/[^/]+$/.test(norm)) return false
+  const banned = [
+    '/windows', '/program files', '/programdata', '/$recycle.bin',
+    '/appdata', '/node_modules', '/.git/', '/.dsh/',
+    // 临时目录多是测试产物（技能自测会往 %TEMP% 里解压一份再跑），
+    // 收录进来只会让面板被一次性垃圾占满。
+    '/temp/', '/tmp/',
+    '/system volume information',
+    '/downloads', '/desktop', '/下载', '/桌面',
+  ]
+  for (const b of banned) if (norm.includes(b)) return false
+  return true
+}
+
+/**
+ * 从日志里找「批量下载的输出目录」。
+ *
+ * 实测命令长这样（老板 12-09 那批 403 张）：
+ *   $out="D:\…\餐饮案例图库-2026-12-09" Remove-Item $out -Recurse -Force
+ *   & $py collect.py --depth B --site case --pages 6 --download-images --max-images 15 --out $out
+ * 目录不在 `--out` 后面直接写字面量，而是变量 —— 所以必须先解变量表。
+ *
+ * @returns Map<小写绝对路径, { dir, at }>
+ */
+export function extractBatchOutDirs(logText) {
+  const found = new Map()
+  if (typeof logText !== 'string' || logText === '') return found
+  for (const line of linesOf(logText)) {
+    if (line === '' || !line.includes('tool/call')) continue
+    let record
+    try { record = JSON.parse(line) } catch { continue }
+    if (record?.type !== 'tool/call' || !BASH_TOOLS.has(record?.data?.name)) continue
+    let args
+    try { args = JSON.parse(record?.data?.arguments) } catch { continue }
+    const cmd = String(args?.command ?? '')
+    if (cmd === '' || !BATCH_HINT_RE.test(cmd)) continue
+    const at = typeof record.time === 'number' ? record.time : 0
+    if (!(at > 0)) continue
+
+    const vars = new Map()
+    for (const m of cmd.matchAll(BATCH_VAR_RE)) {
+      const name = String(m[1] ?? '').toLowerCase()
+      const val = String(m[3] ?? m[4] ?? m[5] ?? '').trim().replace(/^["']|["']$/g, '')
+      if (name !== '' && val !== '') vars.set(name, val)
+    }
+
+    const targets = []
+    for (const m of cmd.matchAll(BATCH_OUT_RE)) {
+      const raw = String(m[1] ?? '').trim().replace(/^["']|["']$/g, '')
+      if (raw === '') continue
+      const varName = /^\$([A-Za-z_]\w*)$/.exec(raw)
+      if (varName !== null) {
+        const resolved = vars.get(varName[1].toLowerCase())
+        if (resolved !== undefined) targets.push(resolved)
+        continue
+      }
+      targets.push(raw)
+    }
+    // 没有 --out 时退回到 cd 的工作目录：有些脚本把输出目录写死在正文里，
+    // 命令只剩 `cd "…"`。必须另有明确的下载动作（不能用「图片 / Image」这种
+    // 处理图片也会出现的字样），否则 `cd default-workspace && python -c "from PIL
+    // import Image …"` 会把脚本工作目录误收成图库卡。真伪仍由递归图片数把关。
+    if (targets.length === 0 && BATCH_CD_DOWNLOAD_RE.test(cmd)) {
+      for (const m of cmd.matchAll(BATCH_CD_RE)) targets.push(String(m[1] ?? ''))
+    }
+
+    for (const raw of targets) {
+      if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(raw)) continue
+      let dir = ''
+      try { dir = path.resolve(raw) } catch { continue }
+      if (!isBatchFolderUsable(dir)) continue
+      const key = dir.toLowerCase()
+      const prev = found.get(key)
+      if (prev === undefined || at > prev.at) found.set(key, { dir, at })
+    }
+  }
+  return found
+}
+
+/**
+ * 量一个目录：递归数图片、累加体积、记最新 mtime、数一级子目录。
+ *
+ * 上限两道：文件数 6000、深度 5。403 张的实测成本约 40ms（并发 stat），
+ * 超大目录最多多花两三百毫秒，且结果只在会话解析时算一次（有 scopeCache 兜底）。
+ */
+export async function measureBatchFolder(dir) {
+  const queue = [{ d: dir, depth: 0 }]
+  const images = []
+  const imageDirSet = new Set()
+  let subDirs = 0
+  let exists = false
+  while (queue.length > 0) {
+    const { d, depth } = queue.shift()
+    let ents
+    try { ents = await fsp.readdir(d, { withFileTypes: true }) } catch { continue }
+    if (depth === 0) exists = true
+    for (const e of ents) {
+      if (images.length >= BATCH_FOLDER_MAX_FILES) break
+      if (e.isDirectory()) {
+        if (e.name.startsWith('.') || e.name === 'node_modules') continue
+        if (depth === 0) subDirs += 1
+        if (depth < BATCH_FOLDER_MAX_DEPTH) queue.push({ d: path.join(d, e.name), depth: depth + 1 })
+        continue
+      }
+      if (!e.isFile()) continue
+      if (!BATCH_IMAGE_EXTS.has(path.extname(e.name).toLowerCase())) continue
+      images.push(path.join(d, e.name))
+      imageDirSet.add(d.toLowerCase())
+    }
+  }
+  let bytes = 0
+  let newestMtime = 0
+  let imageCount = 0
+  for (let i = 0; i < images.length; i += BATCH_FOLDER_STAT_CONCURRENCY) {
+    const chunk = images.slice(i, i + BATCH_FOLDER_STAT_CONCURRENCY)
+    const stats = await Promise.all(chunk.map((p) => fsp.stat(p).catch(() => null)))
+    for (const st of stats) {
+      if (st === null || !st.isFile()) continue
+      imageCount += 1
+      bytes += st.size
+      if (st.mtimeMs > newestMtime) newestMtime = st.mtimeMs
+    }
+  }
+  // imageDirs = 真正装着图片的目录数。老板那批是「图片/<31 个案例>/」，
+  // 一级子目录只有 1 个「图片」，但人想看的是「31 个案例文件夹」。
+  return { imageCount, bytes, subDirs, imageDirs: imageDirSet.size, newestMtime, exists }
+}
+
+/**
+ * 汇总成下发给前端的目录卡。
+ *
+ * 父子候选只留最上层（`_test` 与 `_test\C档` 同时出现时，父目录的递归数已经包含子目录，
+ * 两张卡会重复计数）；按命令时刻倒序，最多 6 个。
+ */
+async function collectBatchFolders(logText, opts) {
+  const raw = Number(opts?.min)
+  const floor = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : BATCH_FOLDER_MIN_IMAGES
+  if (floor <= 0) return []
+  const candidates = [...extractBatchOutDirs(logText).values()]
+    .sort((a, b) => a.dir.length - b.dir.length)
+  const roots = []
+  for (const c of candidates) {
+    const low = c.dir.toLowerCase()
+    if (roots.some((kept) => low.startsWith(kept.dir.toLowerCase() + path.sep))) continue
+    roots.push(c)
+  }
+  const out = []
+  const now = Date.now()
+  for (const c of roots) {
+    const measured = await measureBatchFolder(c.dir)
+    if (measured.exists !== true) continue
+    const fresh = now - c.at < BATCH_FOLDER_FRESH_MS
+    if (measured.imageCount === 0) {
+      // 空目录：只有「刚起的命令 + 名字像图库」才先占个位（老板要的「一开始就有卡」）。
+      // 否则 `_交付` 这种打包目录也会在 30 分钟内冒出来，纯属噪音。
+      if (!(fresh && BATCH_LIB_NAME_RE.test(path.basename(c.dir)))) continue
+    } else if (measured.imageCount < floor && !fresh) {
+      // 老目录里只有几张图 → 不值得单独占一张卡
+      continue
+    }
+    out.push({
+      absPath: c.dir,
+      name: path.basename(c.dir) || c.dir,
+      at: c.at,
+      ...measured,
+    })
+  }
+  out.sort((a, b) => b.at - a.at)
+  return out.slice(0, BATCH_FOLDER_MAX_DIRS)
+}
+
+/**
  * 从「命令执行结果」里提取脚本刚产出的媒体文件（2026-11-26）。
  *
  * 11-24 的 extractCommandMediaDirs 只认命令里的 `cd 绝对目录 + *.mp3` 通配符。
@@ -1513,6 +1755,12 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     }
   }
 
+  /**
+   * 2026-12-09：批量下载图库（老板：这类产出不该逐张算资产）。
+   * 只出「文件夹卡」，图片本身一条都不收。
+   */
+  const batchFolders = await collectBatchFolders(logText, { min: opts?.batchFolderMin })
+
   const finalResult = {
     ok: true,
     reason: 'ok',
@@ -1535,6 +1783,8 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     referencedDeliveries: outsideAssets.references,
     // 2026-12-03：本对话在产出根外的「工作目录」，scanGallery 当虚拟根扫
     outsideDirsAbs,
+    // 2026-12-09：批量下载图库（一张文件夹卡，不含任何图片条目）
+    batchFolders,
     subSessions: subLogs.length,
   }
 
@@ -1830,6 +2080,13 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   // 2026-12-03「对话即根」：全局视图里当前对话在产出根外的工作目录。
   // 全局也必须扫同一批目录，否则「当前对话组」比打开对话少几张，两边对不上账。
   let globalCurrentOutsideDirs = []
+  // 2026-12-09：全局视图也要知道当前对话的批量图库目录 ——
+  // 否则「全局资产」会照样把 1191 张抓图逐张列进当前对话组，
+  // 与「当前对话」视图对不上账（老板实测截图 11:33）。
+  let globalCurrentBatchFolders = []
+  // 2026-12-09：当前对话的「引用资料」在 session 视图里单列、不计入素材数；
+  // 全局补交付项时要按它排除，否则组头会比当前对话多几张。
+  let globalCurrentReferenced = []
   if (!isSession && sessionId !== '') {
     const current = await resolveSessionScope(config, sessionId, opts.roots)
     if (current.ok) {
@@ -1879,8 +2136,11 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       globalCurrentExactRels = exactRels
       globalCurrentCategory = categoryByRel
       globalCurrentDeliveries = Array.isArray(current.presentedDeliveries) ? current.presentedDeliveries : []
+      globalCurrentReferenced = Array.isArray(current.referencedDeliveries) ? current.referencedDeliveries : []
       // 2026-12-03：同一批「对话根外工作目录」，全局当前对话组也要扫
       globalCurrentOutsideDirs = Array.isArray(current.outsideDirsAbs) ? current.outsideDirsAbs : []
+      // 2026-12-09：同一批图库目录，全局也要排除并出目录卡
+      globalCurrentBatchFolders = Array.isArray(current.batchFolders) ? current.batchFolders : []
       // 会话索引里可能没有该会话（日志里没有落在扫描目录内的产出），
       // 这时组名会退化成 sessionId 前 8 位。frames.json 的登记带会话标题，补上。
       const indexed = sessionIndex?.get(sessionId) ?? null
@@ -1931,10 +2191,28 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
    * 再进主列表就是同一张图出现两遍（老板对账第一眼就会看到）。
    */
   const deliveredAbsSet = new Set()
-  for (const d of [...delivered, ...referenced, ...globalCurrentDeliveries]) {
+  for (const d of [...delivered, ...referenced, ...globalCurrentDeliveries, ...globalCurrentReferenced]) {
     const p = typeof d === 'string' ? d : d?.absPath
     if (typeof p === 'string' && p !== '') {
       try { deliveredAbsSet.add(path.resolve(p).toLowerCase()) } catch { /* 跳过 */ }
+    }
+  }
+
+  // 2026-12-09：批量图库目录（当前对话才下发）与排除集都提前到这里，
+  // 下面的虚拟根 / BFS 扫描都要用；原先在文件尾部才定义，扫描时读会 TDZ 报错。
+  const batchFolders = isSession
+    ? (Array.isArray(scopeInfo.batchFolders) ? scopeInfo.batchFolders : [])
+    : globalCurrentBatchFolders
+  // 老板拍板：批量下载图库**只出文件夹卡，不逐张进图片列表**。
+  // 昨天那批 DSH-网图 1191 张：既出目录卡又逐张进列表，计数一模一样（1191），
+  // 面板被塞满、真产出被淹没。这里把已下发成目录卡的绝对路径做成排除集，
+  // 虚拟根与真实根扫描时整棵跳过 —— 要看图走卡片上的「打开文件夹」。
+  const batchFolderSkipSet = new Set()
+  if (batchFolders.length > 0) {
+    for (const f of batchFolders) {
+      let abs = ''
+      try { abs = path.resolve(String(f?.absPath ?? '')).toLowerCase() } catch { continue }
+      if (abs !== '') batchFolderSkipSet.add(abs)
     }
   }
 
@@ -1951,6 +2229,10 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       let ok = false
       try { ok = statSync(dir).isDirectory() } catch { ok = false }
       if (!ok) continue
+      // 批量图库目录已出「文件夹卡」：整棵跳过，不再逐张收进图片列表
+      let abs = ''
+      try { abs = path.resolve(dir).toLowerCase() } catch { abs = '' }
+      if (batchFolderSkipSet.has(abs)) continue
       outsideScanDirs.push(dir)
       scanRoots.push({ dir, index: -1 - vIndex, virtual: true })
       vIndex += 1
@@ -2010,6 +2292,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         if (dirent.isDirectory()) {
           if (depth + 1 > opts.maxDepth) continue
           if (skipSet.has(entryName.toLowerCase())) continue
+          // 图库目录本身（虚拟根 / 真实根内）都不再逐张收录，只保留文件夹卡
+          if (batchFolderSkipSet.has(path.resolve(fullPath).toLowerCase())) continue
           dirQueue.push({ dir: fullPath, depth: depth + 1 })
           continue
         }
@@ -2065,6 +2349,12 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       let absolute
       try { absolute = path.resolve(String(abs)) } catch { continue }
       if (have.has(absolute.toLowerCase())) continue
+      // 2026-12-09：批量图库目录里的深层文件也不补录 —— 它们只该出文件夹卡
+      let inBatch = false
+      for (const b of batchFolderSkipSet) {
+        if (absolute.toLowerCase() === b || absolute.toLowerCase().startsWith(b + path.sep.toLowerCase())) { inBatch = true; break }
+      }
+      if (inBatch) continue
       let ownerRoot = null
       for (const r of opts.roots) {
         if (isInside(r, absolute)) { ownerRoot = r; break }
@@ -2457,9 +2747,24 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
      * 2026-12-03 起历史对话也补：见下方「需求对齐」块（证据来自 session-index 缓存）。
      */
     const seenDeliveryRels = new Set(allItemsSummary.map((x) => x.relPath))
+    /**
+     * 2026-12-09 v1.7.21：当前对话的「引用资料」在 session 视图里单独成区、
+     * 不计入顶部素材数；全局补齐交付项时若把它们也算进组头，
+     * 同一会话就会出现「全局素材 183 / 当前对话素材 177」这种数量不一致。
+     * 这里按绝对路径排除引用资料，只补真正的本次产出。
+     */
+    const referencedAbsSet = new Set()
+    for (const d of globalCurrentReferenced) {
+      const p = typeof d === 'string' ? d : d?.absPath
+      if (typeof p === 'string' && p !== '') {
+        try { referencedAbsSet.add(path.resolve(p).toLowerCase()) } catch { /* 跳过 */ }
+      }
+    }
     for (const d of globalCurrentDeliveries) {
       if (d === null || typeof d !== 'object') continue
       if (!deliveryKindMatch(d)) continue
+      const dAbs = typeof d.absPath === 'string' ? d.absPath : ''
+      if (dAbs !== '' && referencedAbsSet.has(path.resolve(dAbs).toLowerCase())) continue
       const rel = String(d.relPath ?? '')
       if (rel === '' || seenDeliveryRels.has(rel)) continue
       seenDeliveryRels.add(rel)
@@ -2529,6 +2834,38 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     ...matches.filter((m) => m.virtualRoot === true).map((m) => m.absPath),
   ].map((d) => (typeof d === 'string' ? d : d?.absPath)))
 
+  // 2026-12-09：openDir 只认本次下发登记过的目录（batchFolders 定义已提前到扫描前）
+  rememberBatchFolders(batchFolders.map((f) => f.absPath))
+
+  /**
+   * 2026-12-09：全局视图里「当前对话」组只有批量图库、没有单张资产时，
+   * buildGroups 会因为 summary 为空而把这个组整个丢掉 —— 老板看到的就是
+   * 「当前对话都不显示了」。这里补一个空组并把目录卡挂在组上。
+   */
+  const groups = isSession ? null : buildGroups(allItemsSummary, Number.MAX_SAFE_INTEGER, currentRootSid, sessionStates)
+  if (!isSession && Array.isArray(groups) && batchFolders.length > 0) {
+    let currentGroup = groups.find((g) => String(g?.sessionId ?? '') === String(currentRootSid))
+    if (currentGroup === undefined) {
+      currentGroup = {
+        sessionId: currentRootSid,
+        isHistory: false,
+        isCurrent: true,
+        sessionState: 'active',
+        title: String(currentRootMeta?.title ?? ''),
+        createdAt: Number(currentRootMeta?.createdAt ?? 0),
+        fileCount: 0,
+        returnedCount: 0,
+        truncated: false,
+        counts: { final: 0, input: 0, intermediate: 0, unknown: 0 },
+        sharedCount: 0,
+        files: [],
+        latestMtime: 0,
+      }
+      groups.unshift(currentGroup)
+    }
+    currentGroup.batchFolders = batchFolders
+  }
+
   return {
     kind,
     scope: isSession ? 'session' : 'global',
@@ -2571,7 +2908,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     // v1.6.8：当前对话专属的只读交付分区（全局视图恒为空）
     delivered: isSession ? delivered.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
     // 2026-12-02：Agent 读过但没有写出证据的文件，单独给「引用资料」分区
-    // v1.7.2：引用类隐藏后不再展示（删除=隐藏），与文件画廊主列表同一套 hiddenSet。
+    // v1.7.5：引用类隐藏后不再展示（删除=隐藏），与文件画廊主列表同一套 hiddenSet。
     referenced: isSession ? referenced.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
     total,
     // 2026-12-02：本对话「本次产出」里属于当前画廊类型的条数。
@@ -2579,7 +2916,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     // 前端把两者相加显示「62 / 62 条」，交付分区本身不分页。
     // 2026-12-03：全局分支还要算上历史对话的产出根外交付（globalHistoryDeliveries），
     // 否则它们进了 groups 的 files 却不进这里，组内之和会大于「总数 + 交付」。
-    // v1.7.2：引用资料的「删除」= 隐藏 = 取消展示。delivered / referenced 走的是
+    // v1.7.5：引用资料的「删除」= 隐藏 = 取消展示。delivered / referenced 走的是
     // @@delivery@@ 虚拟路径，原来直接返回、没过 hiddenSet，导致隐藏写了设置但刷新后照样出现。
     // 这里按 relPath 精确过滤（文件仍在磁盘上，只是不列出），deliveredAbsSet 不动，
     // 避免隐藏后从分区消失却又从主列表冒出来。
@@ -2612,12 +2949,12 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     // v1.6.5：全局视图下发「已隐藏对话」清单，前端据此把对应分组收进合集
     hiddenSessions,
     rootMissing,
-    scan: { directories, entries, capped },
+    scan: { directories, entries, capped, batchFolders },
     // 全局模式额外返回：按对话分组的数据（客户端做折叠展示用）。
     // 🔴 明细一次算全（全量留在服务端缓存），不再按 120 条截断：
     // 历史组有 5000+ 张，截断后旧图永远翻不到。
     // 响应由 host/http.js 瘦身成每组 60 张，前端点「再显示」再按需取下一批。
-    groups: isSession ? null : buildGroups(allItemsSummary, Number.MAX_SAFE_INTEGER, currentRootSid, sessionStates),
+    groups,
   }
 }
 

@@ -26,14 +26,14 @@ import { extractOfficeText } from './office-text.js'
  * 2026-12-03 加 .pdf：PDF 不转 SVG，而是每页渲一张 PNG（pypdfium2），
  * 原因见 renderPdf 注释 —— Electron 自带的 PDF 阅读器受 plugins 开关控制，不可靠。
  *
- * v1.7.2：Word/Excel（doc/docx/xls/xlsx/ppt/pptx）不再列入 ——
+ * v1.7.11：Word/Excel（doc/docx/xls/xlsx/ppt/pptx）不再列入 ——
  * 它们退回宿主原生预览（直指源文件、源文件改动实时刷新），插件侧这条
  * Office → PDF → PNG 的静态快照链路已整体撤掉。
  *
- * v1.7.2 加 .stl：宿主原生打不开 3D 模型，按 CAD 的同一套处理 ——
+ * v1.7.9 加 .stl：宿主原生打不开 3D 模型，按 CAD 的同一套处理 ——
  * 宿主渲成 SVG 剪影（卡片 + 放大浮层共用），外开交系统关联软件（SketchUp 等）。
  *
- * v1.7.2 加 .obj / .dae：老板要求「dae / obj 也和 stl 一样收录进文件」，
+ * v1.7.13 加 .obj / .dae：老板要求「dae / obj 也和 stl 一样收录进文件」，
  * 与 STL 完全同一条链路 —— 同一支 Python 脚本出剪影 SVG，同一份磁盘缓存。
  */
 export const PREVIEW_EXTS = new Set(['.dxf', '.dwg', '.stl', '.obj', '.dae', '.pdf'])
@@ -55,11 +55,11 @@ const RENDER_TIMEOUT_MS = 120_000
 const DWG_TIMEOUT_MS = 120_000
 const MAX_SVG_BYTES = 24 * 1024 * 1024
 /**
- * v1.7.2：CAD 配色版本标记。改渲染配色后旧缓存不能继续命中，
+ * v1.7.4：CAD 配色版本标记。改渲染配色后旧缓存不能继续命中，
  * 缓存名带上这个标记；下次配色再变，把它改成 .light2 / .light3 即可整体失效。
- * 历史：.dark（v1.7.2 黑底白线）→ .light（v1.7.2 白底黑线）
- *       → .ve（v1.7.2 非缩放描边 2px）
- *       → .ve1（v1.7.2 缓存统一存 1px 基准，放大浮层再改 2px）。
+ * 历史：.dark（v1.7.3 黑底白线）→ .light（v1.7.4 白底黑线）
+ *       → .ve（v1.7.5 非缩放描边 2px）
+ *       → .ve1（v1.7.7 缓存统一存 1px 基准，放大浮层再改 2px）。
  */
 const SVG_STYLE_TAG = '.ve1'
 

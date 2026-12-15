@@ -148,8 +148,36 @@ export function rememberDeliveryPaths(paths) {
   }
 }
 
-export async function resolveDeliveryAbsolute(rawAbs, byteCap) {
-  if (typeof rawAbs !== 'string' || rawAbs === '') return null
+/**
+ * 批量图库目录白名单（2026-12-09）。
+ *
+ * 「用资源管理器打开目录」是一个能被任意路径触发的动作 —— 不设白名单，
+ * 前端就能让宿主打开 C:\Windows 或任何位置。这里沿用交付白名单同一套思路：
+ * 只有**本次扫描真正下发过**的目录才允许打开，30 分钟过期。
+ */
+const batchFolderAllowMap = new Map()
+
+export function rememberBatchFolders(paths) {
+  const now = Date.now()
+  if (Array.isArray(paths)) {
+    for (const raw of paths) {
+      if (typeof raw !== 'string' || raw === '') continue
+      try { batchFolderAllowMap.set(path.resolve(raw).toLowerCase(), now + DELIVERY_ALLOW_TTL_MS) } catch { /* 非法路径忽略 */ }
+    }
+  }
+  for (const [key, exp] of batchFolderAllowMap) {
+    if (exp <= now) batchFolderAllowMap.delete(key)
+  }
+}
+
+export function isBatchFolderAllowed(rawAbs) {
+  if (typeof rawAbs !== 'string' || rawAbs === '') return false
+  let absolute
+  try { absolute = path.resolve(rawAbs) } catch { return false }
+  return batchFolderAllowMap.has(absolute.toLowerCase())
+}
+
+export async function resolveDeliveryAbsolute(rawAbs, byteCap) {  if (typeof rawAbs !== 'string' || rawAbs === '') return null
   let absolute
   try { absolute = path.resolve(rawAbs) } catch { return null }
   if (deliveryAllowMap.has(absolute.toLowerCase()) !== true) return null

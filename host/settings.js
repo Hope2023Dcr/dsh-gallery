@@ -151,6 +151,8 @@ export function resolveOptions(config) {
     // 0 是合法值（= 永不清理），所以下限必须是 0，不能套 numberOr 的「最小 1」习惯。
     contextTtlHours: numberOr(merged.contextTtlHours, DEFAULTS.contextTtlHours, 0, 24 * 366),
     trashTtlHours: numberOr(merged.trashTtlHours, DEFAULTS.trashTtlHours, 0, 24 * 366),
+    // 2026-12-09：批量下载图库折叠阈值（0 = 关闭折叠）。
+    batchFolderMin: numberOr(merged.batchFolderMin, DEFAULTS.batchFolderMin, 0, 10000),
     // 图纸预览（DXF / DWG）依赖本机已有的 ezdxf 与 AutoCAD 命令行内核。
     // 插件不把 ezdxf 打进包里，所以路径从设置文件读；没配就走环境变量和默认探测。
     previewLibs: merged.previewLibs ?? stored.previewLibs,

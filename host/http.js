@@ -302,7 +302,7 @@ function slimGroups(value, pageSize) {
     }),
   }
 }
-import { resolveReadable, resolveDeliveryAbsolute, serveMedia, contentTypeFor } from './media.js'
+import { resolveReadable, resolveDeliveryAbsolute, serveMedia, contentTypeFor, isBatchFolderAllowed } from './media.js'
 
 const DELIVERY_REL_PREFIX = '@@delivery@@'
 
@@ -1668,7 +1668,7 @@ export function registerOpsRoute(ctx, config) {
                 cached: office.cached === true,
               })
             }
-            // v1.7.2：卡片要 1px 细线，放大浮层要 2px 粗线；同一份缓存两种线宽。
+            // v1.7.7：卡片要 1px 细线，放大浮层要 2px 粗线；同一份缓存两种线宽。
             const previewVariant = String(body?.variant ?? '') === 'thumb' ? 'thumb' : 'zoom'
             const preview = await renderPreview(previewAbs, resolved, previewVariant)
             if (preview.ok !== true) {
@@ -2370,6 +2370,52 @@ export function registerOpsRoute(ctx, config) {
             })
           }
 
+          /**
+           * v1.7.14（2026-12-09）：用资源管理器打开「批量图库文件夹」。
+           *
+           * 为什么不复用 reveal：reveal 走 resolveAssetPath，它只认**文件**
+           * （目录会被判 not-readable）。而这张卡要打开的正是目录本身。
+           *
+           * 限权：只认本次扫描下发过的批量目录（media.js 的 rememberBatchFolders，
+           * 30 分钟过期）。不设白名单就等于给前端开「用系统程序打开任意目录」的口子。
+           */
+          if (op === 'openDir') {
+            const rawDir = String(body?.path ?? '')
+            let absolute = ''
+            try { absolute = path.resolve(rawDir) } catch { absolute = '' }
+            if (absolute === '' || !isBatchFolderAllowed(absolute)) {
+              return json({ ok: false, error: { code: 'not-allowed', message: '目录不在本次扫描范围内' } }, 403)
+            }
+            try {
+              const stat = await fsp.stat(absolute)
+              if (!stat.isDirectory()) {
+                return json({ ok: false, error: { code: 'not-directory', message: '不是目录' } }, 400)
+              }
+            } catch {
+              return json({ ok: false, error: { code: 'not-found', message: '目录不存在' } }, 404)
+            }
+            try {
+              // 与 reveal 的 win32 分支同一条已验证通道：explorer 直接吃目录路径，
+              // 引号只包路径、windowsVerbatimArguments 关掉 Node 的自动 quoting。
+              const quoted = `"${absolute}"`
+              const child = process.platform === 'win32'
+                ? spawn('explorer.exe', [quoted], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' })
+                : spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [absolute], { detached: true, stdio: 'ignore' })
+              const outcome = await new Promise((resolve) => {
+                let settled = false
+                const done = (payload) => { if (!settled) { settled = true; resolve(payload) } }
+                child.on('error', (error) => done({ ok: false, message: String(error?.message ?? error) }))
+                setTimeout(() => done({ ok: true }), 800)
+              })
+              if (!outcome.ok) {
+                return json({ ok: false, error: { code: 'spawn-error', message: outcome.message } }, 500)
+              }
+              return json({ ok: true, absolute })
+            } catch (error) {
+              return json({ ok: false, error: { code: 'spawn-failed', message: String(error?.message ?? error) } }, 500)
+            }
+          }
+
           if (op === 'reveal') {
             /**
              * 在资源管理器里定位 / 用系统程序打开。
@@ -2425,7 +2471,7 @@ export function registerOpsRoute(ctx, config) {
 
               if (process.platform === 'win32') {
                 if (mode === 'play') {
-                  // v1.7.2：直接 spawn(文件) 在 Windows 上不走文件关联 ——
+                  // v1.7.7：直接 spawn(文件) 在 Windows 上不走文件关联 ——
                   // dwg / dxf 这类非可执行文件会报 spawn EFTYPE（老板实测）。
                   // 改用 explorer.exe 打开：与下面 /select 分支同一条已验证通道，
                   // 由 explorer 按系统关联把文件交给 AutoCAD / 播放器 / 记事本。
