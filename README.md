@@ -1,16 +1,16 @@
-# 产出台 · 让 Agent 的产出当场就能看见
+# 产出台 · DeepSeek Harness 插件
 
-> DeepSeek Harness (DSH) 插件 · 侧栏实时画廊
+侧栏多一个「产出台」页面：Agent 画好的图、写好的文件、能播的视频都在这里，**点开就能看，不用等它念路径，也不用自己翻文件夹**。
 
-让 Agent 出 30 张图、改一份报告、跑一段脚本——它埋头干十几分钟，你**什么都看不见**。
-等它最后念出一串路径，你才发现：第 3 张图的风格就跑偏了，30 张全废；报告第 2 段引用了错的资料，整篇要重写。
+**安装**：打开 DSH → 插件页 → 添加插件 → 安装第三方插件，粘贴下面这行，装完重启 DSH。
 
-**这个插件把产出目录变成侧栏画廊：图生成就可见、文件点开就预览、视频能直接拖进度条。
-看到不对当场喊停，不用等它跑完再返工。**
+```
+github:Hope2023Dcr/dsh-gallery
+```
 
-![当前对话：产出实时可见，顶部一键筛选](docs/screenshots/01-current-chat.png)
+![产出台：当前对话的产出实时出现在侧栏](docs/screenshots/01-current-chat.png)
 
-## 装上以后，这三件事不一样了
+装上以后，这三件事不一样了：
 
 | 以前 | 现在 |
 |---|---|
@@ -36,38 +36,6 @@
 
 ![音视频：截帧入库，带来源坐标](docs/screenshots/03-frame-feedback.png)
 
-## 安装
-
-打开 DSH → **插件页** → **添加插件** → **安装第三方插件**，粘贴：
-
-```
-github:Hope2023Dcr/dsh-gallery
-```
-
-点安装，**装完重启 DSH**（重启，不是刷新页面）。右侧栏就会多一个「产出台」。
-
-<details>
-<summary>其他安装方式（npm / 一键脚本 / 手动）</summary>
-
-**npm（推荐，版本号跟着 latest 走）**
-
-```bash
-npm i dsh-gallery
-```
-
-**一键脚本（可离线）**：下载本仓库解压后，在解压出的目录里执行：
-
-```bash
-node install.mjs --profile desktop
-```
-
-脚本会自动定位 DSH 主目录、校验文件、复制到 profile 并注册，还会备份原 `package.json`。幂等，重复跑不会重复注册。
-
-**手动安装**：把 `index.js`、`client.js`、`package.json`、`cordis.patch.yml`、`icon.svg`、`locale/` 复制到 `<profile>/node_modules/dsh-gallery/`，再在 profile 的 `package.json` 的 `dsh.profile.bundles` 数组里加一项。
-
-</details>
-
----
 
 ## 更多功能
 
