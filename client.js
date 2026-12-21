@@ -1031,13 +1031,14 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: '当前对话',
       scopeGlobalHint: '按对话分组的全部产出',
       scopeSessionHint: '仅本对话产出过的文件',
-      // 2026-12-02：产出根外、但属于本对话的「本次产出」与「引用资料」分开
-      deliveredSection: '本次产出',
+      // 2026-12-02：产出根外、但属于本对话的「今日产出」与「引用资料」分开
+      // 2026-12-21：「本次产出」改名为「今日产出」——只显示当天这一批产出，名字要对得上口径
+      deliveredSection: '今日产出',
       deliveredBadge: '产出',
-      deliveredHint: '本对话新生成或交付的文件；即使不在固定产出目录内，也照样纳入资产台',
+      deliveredHint: '今天新增或交付的文件；即使不在固定产出目录内，也照样纳入资产台',
       referencedSection: '引用资料',
       referencedBadge: '引用',
-      referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与本次产出分开',
+      referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与今日产出分开',
       drawingPreviewLoading: '正在生成图纸预览…',
       drawingPreviewFailed: '这张图纸暂时无法预览',
       stlPreviewTip: '正视剪影 · 完整模型用本机软件打开',
@@ -1309,6 +1310,11 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchFolderPending: '等待图片写入…',
       batchFolderOpened: '已在资源管理器打开',
       batchFolderFailed: '打开失败，可复制路径后手动打开',
+      // P0 · 2026-12-21：刷新链路自检诊断条（三表脱节时告警）
+      selfcheckOk: '自动刷新自检通过 · {n} 项',
+      selfcheckBad: '自动刷新异常 · {n} 项脱节',
+      selfcheckHint: '新增资产类型后若未自动出现，点此展开诊断详情',
+      selfcheckDetail: '刷新链路诊断',
       ctxCopy: '写进输入框',
       ctxDelete: '删除文件',
       ctxDeleteSelected: '删除选中的 {n} 个文件',
@@ -1614,9 +1620,9 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: 'This chat',
       scopeGlobalHint: 'All outputs, grouped by conversation',
       scopeSessionHint: 'Only files produced in this chat',
-      deliveredSection: 'Outputs in chat',
+      deliveredSection: "Today's outputs",
       deliveredBadge: 'Output',
-      deliveredHint: 'New or delivered files from this chat, even outside the configured output folders',
+      deliveredHint: 'Files created or delivered today, even outside the configured output folders',
       referencedBadge: 'Reference',
       referencedHint: 'Files the agent only viewed in this chat, with no write evidence',
       drawingPreviewLoading: 'Generating drawing preview…',
@@ -1885,6 +1891,10 @@ async function encodeMaskPngBytes(imageData, width, height) {
       batchFolderPending: 'Waiting for images…',
       batchFolderOpened: 'Opened in Explorer',
       batchFolderFailed: 'Could not open the folder',
+      selfcheckOk: 'Auto-refresh check passed · {n} items',
+      selfcheckBad: 'Auto-refresh issue · {n} out of sync',
+      selfcheckHint: 'If a new asset type does not appear, click for diagnostics',
+      selfcheckDetail: 'Refresh link diagnostics',
       ctxCopy: 'Write into chat input',
       ctxDelete: 'Delete file',
       ctxDeleteSelected: 'Delete {n} selected files',
@@ -2791,6 +2801,22 @@ async function encodeMaskPngBytes(imageData, width, height) {
 }
 .dg-status { color: var(--dsw-alias-label-secondary); padding: 16px 4px; text-align: center; }
 .dg-error { color: var(--dsw-alias-state-error-primary); }
+/* P0 · 2026-12-21：刷新链路自检诊断条。正常时一行浅字，异常时红底展开。 */
+.dg-selfcheck { flex: 0 0 auto; font-size: 12px; line-height: 1.5; border-bottom: 1px solid var(--dsw-alias-interactive-bg-hover); }
+.dg-selfcheckHead {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 6px 12px; border: 0; background: transparent; cursor: pointer;
+  color: var(--dsw-alias-label-secondary); text-align: left; font-size: inherit;
+}
+.dg-selfcheckHead:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dg-selfcheckDot { font-size: 10px; }
+.dg-selfcheckBad > .dg-selfcheckHead { color: var(--dsw-alias-state-error-primary); }
+.dg-selfcheckDetail { padding: 4px 12px 10px 26px; color: var(--dsw-alias-label-secondary); }
+.dg-selfcheckTitle { font-weight: 600; margin: 2px 0 4px; color: var(--dsw-alias-label-primary); }
+.dg-selfcheckRow { display: flex; gap: 6px; padding: 2px 0; }
+.dg-selfcheckRowBad { color: var(--dsw-alias-state-error-primary); }
+.dg-selfcheckMark { flex: 0 0 auto; }
+.dg-selfcheckText { word-break: break-word; }
 /* 2026-12-09：批量下载图库 —— 一个目录一张卡，图片不逐张进列表 */
 .dg-batchFolders {
   display: flex;
@@ -10877,6 +10903,17 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
     function GalleryBody(props) {
       const { t, sessionId } = props
       const [view, setView] = React.useState({ status: 'loading' })
+      // P0 · 2026-12-21：刷新链路自检报告。面板首屏读一次，脱节时画诊断条。
+      // 只在挂载时取一次（三表是源码层面的，运行时不会变），不进刷新轮询。
+      const [selfReport, setSelfReport] = React.useState(null)
+      const [selfExpanded, setSelfExpanded] = React.useState(false)
+      React.useEffect(() => {
+        let alive = true
+        callHost('selfcheck', {}).then((r) => {
+          if (alive && r?.ok === true && r?.report) setSelfReport(r.report)
+        }).catch(() => { /* 自检失败不影响面板 */ })
+        return () => { alive = false }
+      }, [])
       // 增量刷新用：读「当前列表」的最新值而不必进依赖数组。
       // 直接用 view 会让 useEffect 每次渲染都重建轮询器，而读 view 的闭包又拿不到最新值。
       const viewRef = React.useRef(view)
@@ -11999,7 +12036,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 移动 / 改标签会打到原文件，
           // 只留查看 / 引用 / 标记。判据用 relPath 前缀，与宿主路由一致。
           isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@') && item?.origin !== 'produced',
-          // 产出根外：本次产出可删除/隐藏/定位/复制，但改标签仍会写到外部文件，继续屏蔽。
+          // 产出根外：今日产出可删除/隐藏/定位/复制，但改标签仍会写到外部文件，继续屏蔽。
           outsideRoot: String(item?.relPath ?? '').startsWith('@@delivery@@'),
           x: event.clientX,
           y: event.clientY,
@@ -14380,7 +14417,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
 
       /**
        * 2026-12-03：文件卡的附加交互（点击预览 / 写入输入框 / 复制文件 / 打开位置）。
-       * 四个调用点（当前对话扁平网格、全局分组网格、本次产出、引用资料）共用这一份，
+       * 四个调用点（当前对话扁平网格、全局分组网格、今日产出、引用资料）共用这一份，
        * 避免四处各写一遍导致行为漂移。图片卡不传，行为与旧版完全一致。
        */
       const fileCardExtras = (item) => ({
@@ -15217,7 +15254,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
               onOpen: (opened, anchorEl) => openViewer(visibleItems.indexOf(opened), anchorEl, visibleItems),
             }), item, item.relPath))
-      // 2026-12-02：本次产出分区。按成稿 / 过程稿角标显示，与「引用资料」彻底分开。
+      // 2026-12-02：今日产出分区。按成稿 / 过程稿角标显示，与「引用资料」彻底分开。
       const deliveredSectionNode = deliveredItems.length > 0
         ? h('div', { className: 'dg-deliveredSection', key: 'deliveredSection' }, [
             // 2026-12-02：去掉文字「?」。老板看到的是一个孤零零的问号（旧版本没定义
@@ -15227,7 +15264,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             ]),
             h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}`, key: 'grid' }, deliveredItems.map((item) => {
               // relPath 带 @@delivery@@ 前缀，raw / marks / media 路由都认它；
-              // 本分区是本次产出，角标按成稿 / 过程稿显示。
+              // 本分区是今日产出，角标按成稿 / 过程稿显示。
               const inner = kind === 'media'
                 ? h(MediaCard, {
                     key: item.relPath, item, t, limiter: limiter.current,
@@ -16340,7 +16377,50 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           })
         : null
 
+      // P0 · 2026-12-21：刷新链路自检诊断条。
+      // 正常时只有一行浅色小字（默认收起，不打扰）；脱节时变红并默认展开细节。
+      const selfcheckBar = (() => {
+        if (selfReport === null || !Array.isArray(selfReport.checks)) return null
+        const bad = selfReport.checks.filter((c) => !c.ok)
+        const isOk = selfReport.ok === true
+        const open = selfExpanded || !isOk
+        return h('div', {
+          className: `dg-selfcheck${isOk ? ' dg-selfcheckOk' : ' dg-selfcheckBad'}`,
+          key: 'selfcheck',
+          'data-gallery-selfcheck': isOk ? 'ok' : 'bad',
+        }, [
+          h('button', {
+            type: 'button',
+            className: 'dg-selfcheckHead',
+            key: 'head',
+            title: t('selfcheckHint'),
+            onClick: () => setSelfExpanded((v) => !v),
+          }, [
+            h('span', { className: 'dg-selfcheckDot', key: 'dot', 'aria-hidden': 'true' }, isOk ? '●' : '▲'),
+            h('span', { className: 'dg-selfcheckLabel', key: 'label' },
+              isOk
+                ? format(t('selfcheckOk'), { n: String(selfReport.summary?.passed ?? selfReport.checks.length) })
+                : format(t('selfcheckBad'), { n: String(bad.length) })),
+          ]),
+          open
+            ? h('div', { className: 'dg-selfcheckDetail', key: 'detail' }, [
+                h('div', { className: 'dg-selfcheckTitle', key: 'title' }, t('selfcheckDetail')),
+                ...selfReport.checks.map((c) => h('div', {
+                  className: `dg-selfcheckRow${c.ok ? '' : ' dg-selfcheckRowBad'}`,
+                  key: c.id,
+                }, [
+                  h('span', { className: 'dg-selfcheckMark', key: 'mark', 'aria-hidden': 'true' }, c.ok ? '✓' : '✗'),
+                  h('span', { className: 'dg-selfcheckText', key: 'text' },
+                    `${c.label}${c.detail ? ' — ' + c.detail : ''}`),
+                ])),
+              ])
+            : null,
+        ])
+      })()
+
       return h('div', { className: 'dg-root', 'data-gallery-root': true }, [
+        // P0 · 2026-12-21：刷新链路自检诊断条（放在最顶部，异常一眼可见）
+        selfcheckBar,
         // v0.17.0：写进输入框的结果提示（轻量浮层，不打断操作）
         toast === null
           ? null

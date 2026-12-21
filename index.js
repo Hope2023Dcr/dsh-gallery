@@ -22,6 +22,7 @@
 
 import { registerMediaRoute, registerOpsRoute, setChangeTracker } from './host/http.js'
 import { createChangeTracker } from './host/changes.js'
+import { runRefreshSelfCheck } from './host/refresh-selfcheck.js'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { resolveOptions } from './host/settings.js'
@@ -38,6 +39,20 @@ export function apply(ctx, config) {
   registerMediaRoute(ctx, config)
   registerOpsRoute(ctx, config)
   registerTools(ctx, config)
+
+  // ---- P0：刷新链路开机自检（2026-12-21）----
+  // 三表脱节（扫描器白名单 / 变动信号白名单 / 缓存键指纹）是「扫到了不刷新」
+  // 6 次复现的共同本质。开机跑一次，异常直接写日志，不必等用户报障。
+  try {
+    const report = runRefreshSelfCheck()
+    if (report.ok) {
+      ctx?.logger?.info?.(`dsh-gallery: 刷新链路自检通过（${report.summary.passed}/${report.summary.total}）`)
+    } else {
+      ctx?.logger?.warn?.(`dsh-gallery: 刷新链路自检发现 ${report.summary.failed} 项脱节`, report.problems)
+    }
+  } catch (error) {
+    ctx?.logger?.warn?.('dsh-gallery: 刷新链路自检未跑完（不影响面板）', error)
+  }
 
   // ---- 启动时清一次历史残留（2026-11-19）----
   // 修复前五处「写 tmp → rename」都没有失败清理，~/.dsh 下积了 54 个 .tmp-* 残留。

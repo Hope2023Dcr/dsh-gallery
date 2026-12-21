@@ -8,8 +8,9 @@
  *     不产生任何磁盘事件 → changes 轮询永远 unchanged
  *   · list 缓存键不含交付指纹，refresh 后 4 秒内还会命中旧空快照
  *
- * 修法：changes 请求带 sessionId；宿主数会话日志里 deliverables/presented
- * 的条数，增加就 bump 到该会话；list 缓存键带上同一指纹。
+ * 修法：changes 请求带 sessionId；宿主用「根外统一指纹」一次性覆盖 present
+ * 交付、Temp 引用、虚拟根、批量目录卡四类源，变化就 bump 到该会话；
+ * list 缓存键带上同一指纹。
  *
  * 本文件锁契约（不复制实现）：真实会话日志上，present 条数确实单调反映交付；
  * 源码里两处接线都在、且不回退。
@@ -59,28 +60,28 @@ test('present 条数信号：真实会话日志能数出多次交付', () => {
   assert.ok(countPresented(text) >= 3, '真实日志应含至少 3 次 present 交付')
 })
 
-test('宿主：changes 轮询带 sessionId，交付条数增加时 bump', () => {
+test('宿主：changes 轮询带 sessionId，根外统一指纹变化时 bump', () => {
   assert.ok(HTTP.includes("const r = await callHost('changes', { since: changesVersionRef.current, sessionId })") === false,
     '这行属于 client，不应出现在 host')
   assert.ok(HTTP.includes('const changeSid = typeof body?.sessionId === \'string\' ? body.sessionId : \'\''),
     'changes 路由必须读前端传来的 sessionId')
-  assert.ok(HTTP.includes("changeTracker.bump('@@delivery@@present', 'added')"),
-    '交付条数增加必须 bump 变动，让前端走整表刷新')
-  assert.ok(HTTP.includes('deliveryBaselineBySid.get(changeSid)'),
-    '必须按 sessionId 单独存基线：第一次轮询只记数、不 bump')
-  assert.ok(HTTP.includes('deliveryBaselineBySid.set(changeSid, count)'),
+  assert.ok(HTTP.includes("changeTracker.bump('@@delivery@@outside', 'added')"),
+    '根外统一指纹变化必须 bump 变动，让前端走整表刷新')
+  assert.ok(HTTP.includes('outsideBaselineBySid.get(changeSid)'),
+    '必须按 sessionId 单独存基线：第一次轮询只记指纹、不 bump')
+  assert.ok(HTTP.includes('outsideBaselineBySid.set(changeSid, fp)'),
     '每轮更新基线，否则会反复 bump')
-  assert.ok(!HTTP.includes('deliverySignalCache.get(changeSid)'),
-    '计数快照按 logPath 存，不能再混进 sessionId 基线')
-  assert.ok(HTTP.includes('count > prev'),
-    '只有条数增加才 bump，日志其他写入不误触')
+  assert.ok(HTTP.includes('prev !== undefined && prev !== fp'),
+    '任何变化都补信号，不局限于条数增加')
 })
 
-test('宿主：present 指纹进 list 缓存键，避免 4 秒旧空快照', () => {
-  assert.ok(HTTP.includes("scope === 'session' ? await presentedCountOf(sessionId) : 0"),
-    'list 缓存键必须包含当前会话的交付指纹')
-  assert.ok(HTTP.includes('if (cached !== undefined && cached.key === key) return cached.count'),
-    '日志未变化时复用计数，避免每秒 split 几 MB 文本')
+test('宿主：根外统一指纹进 list 缓存键，避免 4 秒旧空快照', () => {
+  assert.ok(HTTP.includes("scope === 'session' ? await outsideFingerprint(sessionId, config) : ''"),
+    'list 缓存键必须包含当前会话的根外统一指纹')
+  assert.ok(HTTP.includes('export function outsideFingerprintOf(scope)'),
+    '统一指纹必须是可独立测试的纯函数')
+  assert.ok(HTTP.includes('resolveSessionScope(cfg, sessionId, opts.roots)'),
+    '统一指纹与扫描器同源、复用同一份 scope 缓存')
 })
 
 test('前端：changes 请求带上 sessionId，且 effect 依赖包含它', () => {

@@ -12,8 +12,9 @@ const CLIENT = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const SCAN = fs.readFileSync(new URL('../host/scan.js', import.meta.url), 'utf8')
 const HTTP = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
 
-test('U1 前端有「本次产出 / 引用资料」两块分区与各自角标', () => {
-  assert.ok(CLIENT.includes("deliveredSection: '本次产出'"))
+test('U1 前端有「今日产出 / 引用资料」两块分区与各自角标（2026-12-21 改名）', () => {
+  assert.ok(CLIENT.includes("deliveredSection: '今日产出'"))
+  assert.equal(CLIENT.includes("deliveredSection: '本次产出'"), false, '旧名「本次产出」不该再出现')
   assert.ok(CLIENT.includes("referencedSection: '引用资料'"))
   assert.ok(CLIENT.includes("referencedBadge: '引用'"))
   assert.ok(CLIENT.includes('dg-deliveredBadge'))

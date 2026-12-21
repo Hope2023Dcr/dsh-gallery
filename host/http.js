@@ -29,6 +29,7 @@ import { DEFAULT_SESSIONS_DIR, DSH_HOME } from './constants.js'
 import { makeDerivedName, bumpName, pngBufferFrom, imageBufferFrom, tmpPathFor } from './derive.js'
 import { readClipboardFilePaths, writeClipboardFilePaths, internalClipboardPaths, pasteFilesIntoDir } from './clipboard.js'
 import { buildLinkedMaskIndex, framesFilePath, readFrames } from './frames.js'
+import { runRefreshSelfCheck } from './refresh-selfcheck.js'
 
 /**
  * 列表请求的短缓存 + 并发去重（加载提速，不改变返回内容与分组顺序）。
@@ -58,49 +59,50 @@ function pruneListCache(now = Date.now()) {
 }
 
 /**
- * v1.6.9：present 到产出根之外的交付（老板把 I 盘工作目录里的图 present 出来）
- * 不落在任何扫描根里，changeTracker 的 fs.watch 完全看不到 —— 前端每秒问一次
- * 「变了没」，答案永远是 unchanged，面板就卡在打开那一刻的空结果上。
+ * 根外收录「统一指纹」（P0 第二项 · 2026-12-21）。
  *
- * 修法：changes 轮询带上当前 sessionId，宿主按会话日志里 deliverables/presented
- * 的记录条数算指纹。条数一变就 bump 一个带 sessionId 的变动，让前端 scope=session
- * 走 refresh() 整表重取。日志读取走 readSessionLogText 自己的 mtime+size 缓存，
- * 且这里只数记录条数、不做路径 stat / 解压以外的活，开销与一次 list 相当。
+ * 根外收录源一共有四类，fs.watch 全都看不到，只能靠会话日志轮询补信号：
+ *   ① present 到产出根之外的交付（老板把 I 盘工作目录里的图 present 出来）
+ *   ② 看过的图（read_image）落在 AppData\Temp / Downloads —— 明确禁止当虚拟根
+ *   ③ 本对话在产出根外的工作目录（虚拟根，syncExtraRoots 只监听其中的文件变动）
+ *   ④ 批量下载图库目录卡（一张文件夹卡，目录本身的新增也要能触发刷新）
  *
- * 另一半：list 缓存键也带上这个指纹，避免 present 后 4 秒内命中旧空快照。
+ * 旧实现是两套各算各的：presentedCountOf 数日志里 deliverables/presented 的行数，
+ * referenceCountOf 数 referencedDeliveries 的条数，两个 baseline Map、两路 bump。
+ * 12-16 那次就是只补了 ② 忘了 ①，同一病根反复发作；③④ 至今完全没有指纹。
+ *
+ * 现在收敛成一个函数：直接从 resolveSessionScope 的一次结果里取全部四类源的
+ * 唯一路径（小写去重），排序拼接成稳定字符串。它自带按日志 mtime/size 的缓存，
+ * list 阶段刚算过，changes 轮询复用同一份，不额外增加扫描开销。
+ * 变化即 bump（含删除/改名），list 缓存键也带同一个指纹，根治「扫到了不刷新」。
  */
-/**
- * 两个 Map 各管各的：deliverySignalCache 按 logPath 存「日志没变就不重解压」的计数快照；
- * deliveryBaselineBySid 按 sessionId 存「上次轮询看到的条数」做 bump 基线。
- * 混用一个 Map 会因 key 形态不同（路径 vs 会话号）读不到基线，且基线会被 LRU 顺手淘汰。
- */
-const deliverySignalCache = new Map() // logPath -> { key: mtime|size, count }
-const deliveryBaselineBySid = new Map() // sessionId -> 上次轮询看到的 present 条数
-async function presentedCountOf(sessionId) {
-  if (typeof sessionId !== 'string' || sessionId === '') return -1
-  let dir
-  try { dir = await locateSessionDir(DEFAULT_SESSIONS_DIR, sessionId) } catch { return -1 }
-  if (!dir) return -1
-  const logPath = path.join(dir, 'session.v4.jsonl.zstd')
-  // 先 stat：日志没长就直接用上次计数，不需要每次轮询都 split 几 MB 文本。
-  let key = ''
+export function outsideFingerprintOf(scope) {
+  if (scope?.ok !== true) return ''
+  const paths = new Set()
+  const addList = (list) => {
+    if (!Array.isArray(list)) return
+    for (const d of list) {
+      const p = typeof d === 'string' ? d : d?.absPath
+      if (typeof p === 'string' && p !== '') paths.add(p.toLowerCase())
+    }
+  }
+  addList(scope.presentedDeliveries)
+  addList(scope.referencedDeliveries)
+  addList(scope.outsideDirsAbs)
+  addList(scope.batchFolders)
+  if (paths.size === 0) return ''
+  return [...paths].sort().join('|')
+}
+
+const outsideBaselineBySid = new Map() // sessionId -> 上次轮询看到的根外统一指纹
+
+async function outsideFingerprint(sessionId, cfg) {
+  if (typeof sessionId !== 'string' || sessionId === '') return ''
   try {
-    const st = await fsp.stat(logPath)
-    key = `${st.mtimeMs}|${st.size}`
-  } catch { return -1 }
-  const cached = deliverySignalCache.get(logPath)
-  if (cached !== undefined && cached.key === key) return cached.count
-  const text = await readSessionLogText(logPath)
-  if (!text) return -1
-  let count = 0
-  for (const line of text.split('\n')) {
-    if (line.includes('deliverables/presented')) count += 1
-  }
-  deliverySignalCache.set(logPath, { key, count })
-  if (deliverySignalCache.size > 16) {
-    deliverySignalCache.delete(deliverySignalCache.keys().next().value)
-  }
-  return count
+    const opts = resolveOptions(cfg)
+    const scope = await resolveSessionScope(cfg, sessionId, opts.roots)
+    return outsideFingerprintOf(scope)
+  } catch { return '' }
 }
 // 2026-11-15：全局分组的全量明细留在服务端，响应只带每组前 60 张。
 // 前端点「再显示 60 张」时用 groupMore 分批取，避免一次传 2 MB 拖慢加载。
@@ -838,7 +840,15 @@ export function registerOpsRoute(ctx, config) {
 
           const resolved = resolveOptions(config)
 
-
+          // P0 · 2026-12-21：刷新链路自检（三表一致性 + 6 类历史根因）。
+          // 面板首屏读一次画诊断条；异常时把脱节项直接摊给老板看。
+          if (op === 'selfcheck') {
+            try {
+              return json({ ok: true, report: runRefreshSelfCheck() })
+            } catch (error) {
+              return json({ ok: false, error: { code: 'selfcheck-failed', message: String(error?.message ?? error) } }, 500)
+            }
+          }
 
           if (op === 'list') {
 
@@ -879,8 +889,9 @@ export function registerOpsRoute(ctx, config) {
                 kind, scope, sessionId, body?.page ?? 1,
                 resolved.roots, resolved.windowHours, resolved.maxDepth,
                 resolved.maxItems, settingsStamp, derived,
-                // v1.6.9：present 交付不触发 fs.watch，用日志里的交付条数做缓存指纹
-                scope === 'session' ? await presentedCountOf(sessionId) : 0,
+                // P0 第二项：四类根外收录源走同一份统一指纹（present / 引用 /
+                // 虚拟根 / 批量目录卡），任一类新增或删除都换键，不再各算各的。
+                scope === 'session' ? await outsideFingerprint(sessionId, config) : '',
                 // 2026-12-03：目录变动也要算 —— 拷入 / 删除文件只动它，
                 // 没有别的指纹可用。v1.7.0 起按 500ms 分桶，见 changeBucket()。
                 changeBucket(),
@@ -3450,15 +3461,19 @@ export function registerOpsRoute(ctx, config) {
 
             const since = Number(body?.since) || 0
 
-            // v1.6.9：产出根外的 present 交付不会触发 fs.watch，用会话日志里的
-            // 交付条数补一个变动信号；条数增加就 bump 到该会话，前端会整表重取。
+            // P0 第二项：四类根外收录源（present 交付 / Temp 引用 / 虚拟根 /
+            // 批量目录卡）都用同一份统一指纹补信号。指纹一变就 bump 到该会话，
+            // 前端 scope=session 走 refresh() 整表重取。旧实现是 present 与
+            // reference 各一路、各一个 baseline，加一类源就要改三处、漏过两次。
             const changeSid = typeof body?.sessionId === 'string' ? body.sessionId : ''
             if (changeSid !== '') {
-              const count = await presentedCountOf(changeSid)
-              const prev = deliveryBaselineBySid.get(changeSid)
-              if (count >= 0) {
-                if (prev !== undefined && count > prev) changeTracker.bump('@@delivery@@present', 'added')
-                deliveryBaselineBySid.set(changeSid, count)
+              const fp = await outsideFingerprint(changeSid, config)
+              if (fp !== '') {
+                const prev = outsideBaselineBySid.get(changeSid)
+                // 首轮只记基线不 bump（避免面板刚打开就整表重扫）；之后任何
+                // 变化（含删除/改名）都补信号，不局限于「条数增加」。
+                if (prev !== undefined && prev !== fp) changeTracker.bump('@@delivery@@outside', 'added')
+                outsideBaselineBySid.set(changeSid, fp)
               }
             }
 

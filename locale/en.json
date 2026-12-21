@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Output Gallery",
-    "description": "Fixes DSH reporting produced files only after a task ends: watches your output folders live with auto-refreshing thumbnails, native file preview, and in-panel media playback over HTTP Range, so you can verify and intervene mid-task. Above the automatic asset tags (final / intermediate / input) sits a human verdict layer (finalized / redo / archive) that persists, filters and applies in batches, overriding the machine guess; region annotations merge into a feedback basket and become a decision draft you approve before sending."
+    "description": "A live gallery of your agent's outputs in the DSH sidebar: images, files, audio and video appear as they are written, with today's outputs pinned, region annotations, frame capture, crop, before/after compare and ComfyUI-ready masks. Everything stays local; feedback is written as a draft and never sent automatically."
   }
 }

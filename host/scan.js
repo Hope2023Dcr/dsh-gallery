@@ -350,6 +350,57 @@ export function extractPresentedDeliveries(logText, roots, extSet, sessionStartM
 
 const DELIVERY_MEDIA_EXTS = new Set([...VIEW_IMAGE_EXTS, ...VIDEO_EXTS, '.m4a', '.wav', '.mp3', '.aac', '.flac', '.ogg', '.wma'])
 
+/**
+ * v1.7.26：「本次产出」区只显示最近一次有产出的对话（老板定义）。
+ * v1.7.27：批次边界由「30 分钟」改成「当天」——同一个对话基本就是同一个任务，
+ * 按本地自然日聚更贴合直觉：最后一条 present 所在本地日（00:00 起）内的全部
+ * present 算同一批，跨天自然截断。
+ *
+ * 返回该批次的起始时间、覆盖的绝对路径，供 scanGallery 把根内产出提升进 delivered。
+ * 只读日志、零磁盘 stat；纯函数，便于测试。
+ */
+/** 本地自然日的键（YYYY-MM-DD）：按老板机器所在时区取「当天」。 */
+export function localDayKey(ms) {
+  const d = new Date(Number(ms) || 0)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+export function extractLatestDeliveryBatch(logText) {
+  const events = [] // { at, path }
+  if (typeof logText !== 'string' || logText === '') return { sinceMs: 0, paths: [], lastMs: 0 }
+  for (const line of linesOf(logText)) {
+    if (!line.includes('deliverables/presented')) continue
+    let rec
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec?.type !== 'deliverables/presented') continue
+    const at = Number(rec.time) || 0
+    const files = Array.isArray(rec.data?.files) ? rec.data.files : []
+    for (const f of files) {
+      const raw = typeof f === 'string' ? f : f?.path
+      if (typeof raw !== 'string' || raw === '') continue
+      let abs
+      try { abs = path.resolve(raw) } catch { continue }
+      events.push({ at, path: abs })
+    }
+  }
+  if (events.length === 0) return { sinceMs: 0, paths: [], lastMs: 0 }
+  events.sort((a, b) => a.at - b.at)
+  const lastMs = events[events.length - 1].at
+  // 从尾部往前，凡是与最后一条同属一个本地自然日的 present 并成同一批；跨天即截断
+  const lastDay = localDayKey(lastMs)
+  let startIdx = events.length - 1
+  while (startIdx > 0 && localDayKey(events[startIdx - 1].at) === lastDay) startIdx -= 1
+  const sinceMs = events[startIdx].at
+  const paths = []
+  const seen = new Set()
+  for (let i = startIdx; i < events.length; i += 1) {
+    const key = events[i].path.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    paths.push(events[i].path)
+  }
+  return { sinceMs, paths, lastMs }
+}
+
 // 2026-12-03：写文件过程中的临时页，不是产出（.tmp 是老板实测那张噪音的来源）。
 const TEMP_FILE_EXTS = new Set(['.tmp', '.temp', '.part', '.partial', '.crdownload', '.download', '.filepart'])
 
@@ -1761,6 +1812,10 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
    */
   const batchFolders = await collectBatchFolders(logText, { min: opts?.batchFolderMin })
 
+  // v1.7.26：「本次产出」区只显示最近一次有产出的对话。算出最后一批连续 present
+  // 的起点与路径，scanGallery 据此把根内产出提升进 delivered、把旧交付移出该区。
+  const latestDeliveryBatch = extractLatestDeliveryBatch(logText)
+
   const finalResult = {
     ok: true,
     reason: 'ok',
@@ -1785,6 +1840,8 @@ export async function resolveSessionScope(config, sessionId, allRoots) {
     outsideDirsAbs,
     // 2026-12-09：批量下载图库（一张文件夹卡，不含任何图片条目）
     batchFolders,
+    // v1.7.26：最近一批连续产出的起点/路径，「本次产出」区据此只显示最近一次对话
+    latestDeliveryBatch,
     subSessions: subLogs.length,
   }
 
@@ -1930,6 +1987,23 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   // 会话索引：建立「文件 → 所属对话 + 分类」的映射，供全局按对话分组用
   delivered = Array.isArray(scopeInfo.presentedDeliveries) ? scopeInfo.presentedDeliveries : []
   referenced = Array.isArray(scopeInfo.referencedDeliveries) ? scopeInfo.referencedDeliveries : []
+  // v1.7.26：「本次产出」区只显示最近一次有产出的对话。根外交付里，早于最新批次
+  // 起点的旧交付移出该区（它们仍在全局历史分组里可见）。latestBatchSinceMs>0 才过滤，
+  // 无 present 记录的历史会话保持原行为，避免回归。
+  const latestBatch = isSession ? (scopeInfo.latestDeliveryBatch ?? null) : null
+  const latestBatchSinceMs = Number(latestBatch?.sinceMs) || 0
+  const latestBatchAbsSet = new Set((Array.isArray(latestBatch?.paths) ? latestBatch.paths : [])
+    .map((p) => { try { return path.resolve(String(p)).toLowerCase() } catch { return '' } }))
+  if (isSession && latestBatchSinceMs > 0) {
+    const inBatch = (d) => {
+      const abs = String(d?.absPath ?? d?.deliveryAbs ?? '')
+      let low = ''
+      try { low = abs === '' ? '' : path.resolve(abs).toLowerCase() } catch { low = '' }
+      // 时间门槛为主；路径集合兜底（子会话 present 可能只留下路径）
+      return Number(d?.presentedAt) >= latestBatchSinceMs || (low !== '' && latestBatchAbsSet.has(low))
+    }
+    delivered = delivered.filter(inBatch)
+  }
 
   const sessionsDir = typeof config?.sessionsDir === 'string' && config.sessionsDir !== ''
     ? path.resolve(config.sessionsDir)
@@ -2649,6 +2723,41 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
       }
     } else {
       item.categoryManual = false
+    }
+  }
+
+  // v1.7.26：「本次产出」区只显示最近一次有产出的对话。
+  // 最新批次 present 里、落在产出根内的文件过去沉在主列表（老板：新图"跑到后面"）。
+  // 这里把它们从 matches 提升成 delivered 卡片，和根外交付统一置顶；主列表同步移除，
+  // 避免同一张图出现两遍。判定只认日志精确点名的路径，不靠 mtime 猜。
+  if (isSession && latestBatchSinceMs > 0 && latestBatchAbsSet.size > 0) {
+    const promoted = []
+    const kept = []
+    for (const item of matches) {
+      const abs = item.absPath !== undefined
+        ? String(item.absPath)
+        : path.join(item.rootDir, ...item.relPath.split('/'))
+      let low = ''
+      try { low = path.resolve(abs).toLowerCase() } catch { low = '' }
+      if (low !== '' && latestBatchAbsSet.has(low) && !delivered.some((d) => String(d?.absPath ?? '').toLowerCase() === low)) {
+        // 只提升确实是本会话产出的（日志批次路径已足够精确，这里再要 relPath 稳定键）。
+        // relPath 换成交付前缀，读图 / 隐藏 / 反馈都走 absPath，不会拼错根路径。
+        promoted.push({
+          ...item,
+          absPath: abs,
+          relPath: '@@delivery@@' + encodeURIComponent(abs),
+          deliveryAbs: abs,
+          presentedAt: Number(item.mtime) || latestBatchSinceMs,
+        })
+      } else {
+        kept.push(item)
+      }
+    }
+    if (promoted.length > 0) {
+      promoted.sort((a, b) => (b.presentedAt || b.mtime) - (a.presentedAt || a.mtime))
+      delivered = [...promoted, ...delivered]
+      matches.length = 0
+      for (const it of kept) matches.push(it)
     }
   }
 

@@ -19,8 +19,15 @@ import { promises as fsp, watch } from 'node:fs'
 import path from 'node:path'
 import { isInside } from './fsutil.js'
 
-/** 与扫描器一致的资产扩展名（只关心这些，避免 node_modules 之类疯狂触发） */
-const ASSET_EXTS = new Set([
+/**
+ * 与扫描器一致的资产扩展名（只关心这些，避免 node_modules 之类疯狂触发）。
+ *
+ * 🔴 2026-12-21：导出给「刷新链路自检」用 —— 它拿这份集合跟扫描器的
+ * DEFAULTS.extensions / mediaExtensions / fileExtensions + VIEW_IMAGE_EXTS 做差集。
+ * 12-16 那次 SVG/STL/OBJ/DAE 漏网就是因为这张表没跟上扫描器，
+ * 靠人记住「加格式要改两处」防不住，必须开机自检。
+ */
+export const ASSET_EXTS = new Set([
   // 图片
   '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.avif', '.tif', '.tiff', '.heic', '.ico',
   // 音视频
@@ -36,6 +43,12 @@ const ASSET_EXTS = new Set([
   '.ps1', '.sh', '.bat', '.cmd', '.sql', '.ipynb',
   '.url', '.lnk', '.webloc',
   '.dxf', '.dwg', '.skp', '.3dm',
+  // 2026-12-16 补：下面四类 12-07 起就在扫描器的 fileExtensions 里，
+  // 但这张白名单是 11-16 定的 —— fs.watch 收到事件后被 shouldIgnore 丢掉，
+  // 表现就是「新生成的 SVG / STL / OBJ / DAE 不自动出现，手动刷新才看得到」。
+  // 实测：png/jpg/dxf 触发，四类全部 IGNORED。改动后必须保持两张表同源。
+  '.svg',
+  '.stl', '.obj', '.dae',
 ])
 
 /** 临时件后缀（下载中 / 写入中 / 插件自己的原子写中间文件） */
