@@ -52,15 +52,24 @@ test('C3 两处文件卡片渲染都接上了复制文件（分组 + 扁平/当�
     '旧的「复制结构化信息」传参必须撤掉')
 })
 
-test('C4 图片卡片：右上角加复制图标，且只对图片出', () => {
-  assert.ok(client.includes("'data-gallery-card-copy-file': item.relPath"), '要有复制图标按钮')
-  const block = client.slice(
-    client.indexOf("'data-gallery-card-copy-file': item.relPath") - 700,
-    client.indexOf("'data-gallery-card-copy-file': item.relPath") + 700,
-  )
-  assert.ok(block.includes("kind === 'image'"), '必须只在图片卡片出现，否则文件卡片会有两个入口')
-  assert.ok(block.includes('doCopyAssets([item.relPath])'), '图标点下去必须走同一条复制文件通道')
-  assert.ok(block.includes('dg-labelBtnCopy'), '要有独立 class 才能和 ✎ 并排')
+test('C4 右上角「复制文件 / 改标签」：图片 / 文件 / 音视频 + 本批产出统一共用', () => {
+  // 2026-12-26 老板要求：复制图标不再只给图片，三类资产预览列表与本批产出都要有
+  const helperStart = client.indexOf('const cardActionButtons = (item) => {')
+  assert.ok(helperStart > 0, '要有共用按钮函数')
+  const helper = client.slice(helperStart, client.indexOf('const wrapCard = (node, item, key) => {'))
+  assert.ok(helper.includes("'data-gallery-card-copy-file': item.relPath"), '要有复制图标按钮')
+  assert.ok(helper.includes("'data-gallery-label-edit': item.relPath"), '要有改标签按钮')
+  assert.ok(helper.includes('doCopyAssets([item.relPath])'), '图标点下去必须走同一条复制文件通道')
+  assert.ok(helper.includes('openLabelDialog(item)'), '改标签必须走同一条弹窗')
+  assert.ok(helper.includes('dg-labelBtnCopy'), '要有独立 class 才能和 ✎ 并排')
+  assert.ok(!helper.includes("kind === 'image'"), '按钮不再按卡片类型区别对待')
+  // 资产预览列表（wrapCard）与本批产出分区都调用了同一份
+  const wrap = client.slice(client.indexOf('const wrapCard = (node, item, key) => {'),
+    client.indexOf('const cardFor = (item, groupKey'))
+  assert.ok(wrap.includes('...cardActionButtons(item)'), '资产预览列表要挂共用按钮')
+  const delivered = client.slice(client.indexOf('const deliveredSectionNode ='),
+    client.indexOf('const referencedSectionNode ='))
+  assert.ok(delivered.includes('...cardActionButtons(item)'), '本批产出分区要挂共用按钮')
 })
 
 test('C5 两个图标不能叠在一起（✎ 占 right:4，复制按钮往左让一档）', () => {

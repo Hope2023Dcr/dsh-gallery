@@ -20,12 +20,12 @@ const src = raw.toString('utf8')
 test('F1 当前对话视图按分类开关渲染', () => {
   assert.match(src, /const visibleItems = React\.useMemo\(/)
   assert.match(src, /items\.filter\(\(it\) => categoryFilter\[bucketOf\(it\)\] !== false\)/)
-  assert.match(src, /const mediaGridChildren = visibleItems\.map\(/)
-  assert.match(src, /const gridChildren = visibleItems\.map\(/)
+  // 2026-12-26：扁平卡片构造抽成 renderFlatCard，分时段与非分时段共用同一份
+  assert.match(src, /const renderFlatCard = \(item\) => wrapCard\(/)
+  assert.match(src, /visibleItems\.map\(renderFlatCard\)/)
   assert.match(src, /openViewer\(visibleItems\.indexOf\(opened\), anchorEl, visibleItems\)/)
-  // 非分组网格里不能再出现 items.map 渲染卡片
-  assert.doesNotMatch(src, /const gridChildren = items\.map\(/)
-  assert.doesNotMatch(src, /const mediaGridChildren = items\.map\(/)
+  // 非分组网格里不能再出现裸 items.map 渲染卡片（分段内是 seg.items.map）
+  assert.doesNotMatch(src, /(?<![.\w])items\.map\(/)
 })
 
 test('F2 重复的组内中间产物开关已移除', () => {

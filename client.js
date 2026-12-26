@@ -1031,14 +1031,20 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: '当前对话',
       scopeGlobalHint: '按对话分组的全部产出',
       scopeSessionHint: '仅本对话产出过的文件',
-      // 2026-12-02：产出根外、但属于本对话的「今日产出」与「引用资料」分开
-      // 2026-12-21：「本次产出」改名为「今日产出」——只显示当天这一批产出，名字要对得上口径
-      deliveredSection: '今日产出',
+      // 2026-12-02：产出根外、但属于本对话的「本批产出」与「引用资料」分开
+      // 2026-12-26 方案 B：「本批产出」改名「本批产出」——按最近这批产出聚拢
+      // （根外交付 + 最新批次根内产出提升），不承诺「今天」，名字对得上口径
+      deliveredSection: '本批产出',
       deliveredBadge: '产出',
-      deliveredHint: '今天新增或交付的文件；即使不在固定产出目录内，也照样纳入资产台',
+      deliveredHint: '最近这批新增或交付的文件（含从主列表提升的最新产出）；即使不在固定产出目录内，也照样纳入资产台',
       referencedSection: '引用资料',
       referencedBadge: '引用',
-      referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与今日产出分开',
+      referencedHint: 'Agent 在本对话读过、但没有写出证据的文件；与本批产出分开',
+      segToday: '今天',
+      segYesterday: '昨天',
+      seg7d: '近 7 天',
+      seg30d: '近 30 天',
+      segOlder: '更早',
       drawingPreviewLoading: '正在生成图纸预览…',
       drawingPreviewFailed: '这张图纸暂时无法预览',
       stlPreviewTip: '正视剪影 · 完整模型用本机软件打开',
@@ -1532,6 +1538,20 @@ async function encodeMaskPngBytes(imageData, width, height) {
       exportHistoryCount: '{n} 条',
       exportHistoryMissing: '文件已不在（可能被移走或删了）',
       exportHistoryRefresh: '刷新',
+      // v1.7.30：版本检查（方案 A，只提示不更新）
+      versionBtnHint: '查看当前版本与线上最新版',
+      versionTitle: '版本信息',
+      versionCurrent: '当前版本',
+      versionLatest: '线上最新版',
+      versionUpToDate: '已是最新版本',
+      versionHasUpdate: '发现新版本，请让 DSH 推送更新或重装（本插件不会自动安装）',
+      versionOffline: '暂时连不上版本服务器，稍后可点「重新检查」',
+      versionChecking: '检查中…',
+      versionRecheck: '重新检查',
+      versionReleaseLink: '更新说明',
+      versionCopyLink: '复制链接',
+      versionCheckedAt: '检查于 {time}',
+      versionNote: '本插件由 DSH 推送更新，不会自动安装',
       exportHistoryLegacy: '早期导出',
       exportHistoryGlobal: '全局资产',
       exportHistoryUnknownSource: '未记录来源',
@@ -1620,11 +1640,16 @@ async function encodeMaskPngBytes(imageData, width, height) {
       scopeSession: 'This chat',
       scopeGlobalHint: 'All outputs, grouped by conversation',
       scopeSessionHint: 'Only files produced in this chat',
-      deliveredSection: "Today's outputs",
+      deliveredSection: 'Latest batch',
       deliveredBadge: 'Output',
-      deliveredHint: 'Files created or delivered today, even outside the configured output folders',
+      deliveredHint: 'Files created or delivered in the latest batch, including newest outputs promoted from the main list',
       referencedBadge: 'Reference',
       referencedHint: 'Files the agent only viewed in this chat, with no write evidence',
+      segToday: 'Today',
+      segYesterday: 'Yesterday',
+      seg7d: 'Past 7 days',
+      seg30d: 'Past 30 days',
+      segOlder: 'Earlier',
       drawingPreviewLoading: 'Generating drawing preview…',
       drawingPreviewFailed: 'Preview is not available for this drawing',
       stlPreviewTip: 'Front silhouette · open with a desktop app for the full model',
@@ -2102,6 +2127,19 @@ async function encodeMaskPngBytes(imageData, width, height) {
       exportHistoryCount: '{n} items',
       exportHistoryMissing: 'File is gone (moved or deleted)',
       exportHistoryRefresh: 'Refresh',
+      versionBtnHint: 'View current and latest version',
+      versionTitle: 'Version info',
+      versionCurrent: 'Current version',
+      versionLatest: 'Latest on npm',
+      versionUpToDate: 'You are up to date',
+      versionHasUpdate: 'New version available — ask DSH to push the update or reinstall (this plugin never auto-installs)',
+      versionOffline: 'Cannot reach the version server right now; try "Recheck" later',
+      versionChecking: 'Checking…',
+      versionRecheck: 'Recheck',
+      versionReleaseLink: 'Release notes',
+      versionCopyLink: 'Copy link',
+      versionCheckedAt: 'Checked at {time}',
+      versionNote: 'Updates are pushed by DSH; this plugin never auto-installs',
       exportHistoryLegacy: 'Earlier export',
       exportHistoryGlobal: 'All assets',
       exportHistoryUnknownSource: 'Source not recorded',
@@ -2612,6 +2650,15 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-btnIcon { min-width: 30px; padding: 4px 8px; font-size: 14px; line-height: 18px; }
 
 /* ===== 设置面板 ===== */
+/* v1.7.30：版本检查入口与信息弹窗（方案 A，只提示不更新） */
+.dg-versionNew { border-color: #f0a020 !important; color: #ffd27a !important; box-shadow: 0 0 0 1px rgba(240, 160, 32, 0.45); }
+.dg-versionRow { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); font-size: 12px; }
+.dg-versionVal { font-family: ui-monospace, Consolas, monospace; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.dg-versionNote { margin: 10px 0 4px; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-primary); }
+.dg-versionNoteWarn { color: #ffd27a; font-weight: 600; }
+.dg-versionFoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 8px; }
+.dg-versionLink { color: #7aa7ff; text-decoration: underline; font-size: 12px; cursor: pointer; }
+.dg-versionTime { color: var(--dsw-alias-label-secondary); font-size: 11px; margin-left: auto; }
 .dg-settingsLayer {
   position: absolute; inset: 0; z-index: 40;
   display: flex; align-items: center; justify-content: center;
@@ -3472,13 +3519,17 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-hiddenArrowOpen { transform: rotate(90deg); }
 .dg-hiddenCount { margin-left: auto; font-size: 11px; color: var(--dsw-alias-label-secondary); }
 .dg-hiddenHint { padding: 6px 2px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
+/* 2026-12-26：当前对话主列表按产出时间分时段（可折叠） */
+.dg-timeSegWrap { display: flex; flex-direction: column; gap: 12px; }
+.dg-timeSegHead { margin-bottom: 8px; }
 /* v1.6.8：对话交付分区 —— 只读引用，虚线边框区别于产出 */
 .dg-deliveredSection { margin: 8px 12px 12px; }
 .dg-deliveredHead { display: flex; align-items: center; gap: 8px; padding: 6px 4px; font-size: 12px; opacity: .8; }
 .dg-deliveredWrap { position: relative; border: 1px dashed #6b5bd2; border-radius: 8px; }
 /* 2026-12-03：文件卡底部现在是两个按钮，左下角的「产出/引用」角标会压住按钮，
    文件类别把它挪到右上角（左上是阶段角标，两边不打架）。 */
-.dg-deliveredWrapFile .dg-deliveredBadge { left: auto; right: 6px; bottom: auto; top: 6px; }
+/* 2026-12-26：本批产出右上角让给「复制 / 改标签」两个按钮，文件类角标下移一档不重叠。 */
+.dg-deliveredWrapFile .dg-deliveredBadge { left: auto; right: 6px; bottom: auto; top: 30px; }
 .dg-deliveredBadge {
   position: absolute; left: 6px; bottom: 6px; z-index: 8;
   padding: 1px 6px; border-radius: 4px; font-size: 10px; line-height: 15px;
@@ -7447,6 +7498,42 @@ ${absPath}
     }
 
     /**
+     * 2026-12-26：当前对话主列表按产出时间（mtime）分时段，按本地自然日分桶。
+     * 顺序：今天 / 昨天 / 近 7 天 / 近 30 天 / 更早；空桶不返回，桶内保持原序（已倒序）。
+     * defaultOpen：7 天以内默认展开，超过 7 天默认折叠；用户点标题可切换。
+     */
+    function dgTimeSegmentsOf(list, now = Date.now()) {
+      const d = new Date(now)
+      const today0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+      const DAY = 86400000
+      const defs = [
+        { key: 'today', label: 'segToday', defaultOpen: true },
+        { key: 'yesterday', label: 'segYesterday', defaultOpen: true },
+        { key: 'd7', label: 'seg7d', defaultOpen: true },
+        { key: 'd30', label: 'seg30d', defaultOpen: false },
+        { key: 'older', label: 'segOlder', defaultOpen: false },
+      ]
+      const buckets = new Map(defs.map((s) => [s.key, []]))
+      for (const it of Array.isArray(list) ? list : []) {
+        const m = Number(it?.mtime) || 0
+        let key = 'older'
+        if (m > 0) {
+          const id = new Date(m)
+          const day0 = new Date(id.getFullYear(), id.getMonth(), id.getDate()).getTime()
+          const diff = Math.max(0, Math.round((today0 - day0) / DAY))
+          if (diff <= 0) key = 'today'
+          else if (diff === 1) key = 'yesterday'
+          else if (diff <= 7) key = 'd7'
+          else if (diff <= 30) key = 'd30'
+        }
+        buckets.get(key).push(it)
+      }
+      return defs
+        .map((s) => ({ ...s, items: buckets.get(s.key) }))
+        .filter((s) => s.items.length > 0)
+    }
+
+    /**
      * 跨对话共用索引（v1.6.4）。
      *
      * 老板 11-25 定的口径：两个对话引用同一张图是**事实**（两边的日志都精确引用过），
@@ -11101,6 +11188,46 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 只能自己去 `~\.dsh\gallery-exports\` 里翻，而且多次导出的文件混在一起认不出。
        * 这里常驻一个入口，列历史清单（来源 / 时间 / 条数），点一下就「写进输入框」。 */
       const [exportHistoryOpen, setExportHistoryOpen] = React.useState(false)
+      // v1.7.30：版本检查弹窗（方案 A，只提示不更新）
+      const [versionOpen, setVersionOpen] = React.useState(false)
+      const [versionInfo, setVersionInfo] = React.useState(null)
+      React.useEffect(() => {
+        if (!versionOpen) return undefined
+        const onKey = (event) => { if (event.key === 'Escape') setVersionOpen(false) }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [versionOpen])
+      const loadVersionInfo = React.useCallback((force) => {
+        setVersionInfo((prev) => ({
+          ...(prev ?? {}),
+          status: 'loading',
+          current: prev?.current ?? '',
+          latest: prev?.latest ?? null,
+          checkedAt: prev?.checkedAt ?? 0,
+          releaseUrl: prev?.releaseUrl ?? '',
+        }))
+        void callHost('versionCheck', { force: force === true }).then((r) => {
+          if (!r || r.ok === false) throw new Error(r?.error?.message ?? 'version check failed')
+          setVersionInfo({
+            status: 'done',
+            current: String(r.current ?? ''),
+            latest: typeof r.latest === 'string' && r.latest !== '' ? r.latest : null,
+            hasUpdate: r.hasUpdate === true,
+            checkedAt: Number(r.checkedAt) || Date.now(),
+            releaseUrl: String(r.releaseUrl ?? ''),
+          })
+        }).catch(() => {
+          // 失败静默：只显示「暂时连不上」，不弹错、不打扰
+          setVersionInfo({
+            status: 'failed',
+            current: '',
+            latest: null,
+            hasUpdate: false,
+            checkedAt: 0,
+            releaseUrl: '',
+          })
+        })
+      }, [])
       // 全局分组：哪些组是展开的（键是 sessionId 或 '__history__'）
       const [openGroups, setOpenGroups] = React.useState(new Set())
       // 每组额外取回来的明细（首次只有 60 张，点「再显示」再追加 60 张）。
@@ -11503,6 +11630,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       const [hiddenSessionIds, setHiddenSessionIds] = React.useState(() => new Set())
       // 合集是否展开（默认收起：藏起来的东西不该继续占地方）
       const [hiddenOpen, setHiddenOpen] = React.useState(false)
+      // 2026-12-26：主列表时段折叠的用户覆写（key -> bool），未覆写时按段的 defaultOpen
+      const [timeSegOpen, setTimeSegOpen] = React.useState({})
       const [archivedOpen, setArchivedOpen] = React.useState(false)
       // 组行右键菜单：{ sessionId, title, hidden, x, y } | null
       const [groupMenu, setGroupMenu] = React.useState(null)
@@ -12036,7 +12165,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           // v1.6.8：交付项在产出根之外，删除 / 隐藏 / 移动 / 改标签会打到原文件，
           // 只留查看 / 引用 / 标记。判据用 relPath 前缀，与宿主路由一致。
           isDelivery: String(item?.relPath ?? '').startsWith('@@delivery@@') && item?.origin !== 'produced',
-          // 产出根外：今日产出可删除/隐藏/定位/复制，但改标签仍会写到外部文件，继续屏蔽。
+          // 产出根外：本批产出可删除/隐藏/定位/复制，但改标签仍会写到外部文件，继续屏蔽。
           outsideRoot: String(item?.relPath ?? '').startsWith('@@delivery@@'),
           x: event.clientX,
           y: event.clientY,
@@ -13846,6 +13975,20 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         onClick: () => setSettingsOpen(true),
       }, '⚙')
 
+      // v1.7.30：版本信息入口（常驻标题栏右上角；有新版本时高亮）
+      const versionHasUpdate = Boolean(versionInfo?.hasUpdate === true)
+      const versionBtn = h('button', {
+        type: 'button',
+        key: 'version',
+        className: `dg-btn dg-btnIcon${versionHasUpdate ? ' dg-versionNew' : ''}`,
+        'data-gallery-version': true,
+        title: t('versionBtnHint'),
+        onClick: () => {
+          setVersionOpen(true)
+          loadVersionInfo(false)
+        },
+      }, versionInfo?.current ? `v${versionInfo.current}${versionHasUpdate ? ' !' : ''}` : 'ⓘ')
+
       // 导出记录入口（v1.6.2）：常驻在标题栏，不依赖「有没有选中」——
       // 老板要的就是隔天/换个对话还能把上次导的清单拎出来用。
       const exportHistoryBtn = h('button', {
@@ -13915,6 +14058,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }, batchMode ? t('batchModeExit') : t('batchModeEnter')),
         exportHistoryBtn,
         settingsBtn,
+        versionBtn,
         h('button', {
           type: 'button',
           className: 'dg-btn',
@@ -14417,7 +14561,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
 
       /**
        * 2026-12-03：文件卡的附加交互（点击预览 / 写入输入框 / 复制文件 / 打开位置）。
-       * 四个调用点（当前对话扁平网格、全局分组网格、今日产出、引用资料）共用这一份，
+       * 四个调用点（当前对话扁平网格、全局分组网格、本批产出、引用资料）共用这一份，
        * 避免四处各写一遍导致行为漂移。图片卡不传，行为与旧版完全一致。
        */
       const fileCardExtras = (item) => ({
@@ -14697,6 +14841,45 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         // 全局模式 + 有分组数据 → 按对话分组渲染（可折叠）
         const useGroups = scope === 'global' && Array.isArray(data.groups) && data.groups.length > 0
 
+        /**
+         * 2026-12-26：卡片右上角两个统一入口 —— ⧉ 复制文件到系统剪贴板 + ✎ 改标签。
+         * 图片 / 文件 / 音视频的资产预览列表，以及「本批产出」分区共用这一份，
+         * 保证各视图行为一致、不漂移。依赖的 manualLabelOf / doCopyAssets /
+         * openLabelDialog / t 都在本函数之前声明，无 TDZ。
+         */
+        const cardActionButtons = (item) => {
+          const manual = manualLabelOf(item.relPath)
+          const isManual = manual !== null && manual !== undefined
+          return [
+            h('button', {
+              type: 'button', key: 'copyFile',
+              className: 'dg-labelBtn dg-labelBtnCopy',
+              'data-gallery-card-copy-file': item.relPath,
+              title: t('copyFileHint'),
+              onClick: (e) => {
+                e.stopPropagation(); e.preventDefault()
+                const btn = e.currentTarget
+                void doCopyAssets([item.relPath]).then((ok) => {
+                  if (ok !== true || btn === null || btn === undefined) return
+                  btn.textContent = '✓'
+                  setTimeout(() => { if (btn.isConnected === true) btn.textContent = '⧉' }, 1200)
+                })
+              },
+            }, '⧉'),
+            // 右上「改标签」：手动设定过的用琥珀色区分，hover 时完全显现。
+            h('button', {
+              type: 'button', key: 'labelEdit',
+              className: `dg-labelBtn${isManual ? ' dg-labelBtnManual' : ''}`,
+              'data-gallery-label-edit': item.relPath,
+              title: t('labelEditHint'),
+              onClick: (e) => {
+                e.stopPropagation(); e.preventDefault()
+                openLabelDialog(item)
+              },
+            }, '✎'),
+          ]
+        }
+
         /** 卡片包装层（v0.14.2）：手动标签入口 + 批量多选框。表态层已下线。 */
         const wrapCard = (node, item, key) => {
           const bucket = bucketOf(item)
@@ -14753,37 +14936,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                   title: t('inheritedBadgeHint'),
                 }, t('inheritedBadge'))
               : null,
-            // 图片卡片右上角「复制文件」（2026-11-19 老板要）：等价右键菜单那条，
-            // 写系统剪贴板，Ctrl+V 能直接粘出文件；文件卡片另有自己的按钮，故只对图片出。
-            kind === 'image'
-              ? h('button', {
-                  type: 'button', key: 'copyFile',
-                  className: 'dg-labelBtn dg-labelBtnCopy',
-                  'data-gallery-card-copy-file': item.relPath,
-                  title: t('copyFileHint'),
-                  onClick: (e) => {
-                    e.stopPropagation(); e.preventDefault()
-                    const btn = e.currentTarget
-                    void doCopyAssets([item.relPath]).then((ok) => {
-                      if (ok !== true || btn === null || btn === undefined) return
-                      btn.textContent = '✓'
-                      setTimeout(() => { if (btn.isConnected === true) btn.textContent = '⧉' }, 1200)
-                    })
-                  },
-                }, '⧉')
-              : null,
-            // 右上「改标签」：手动设定过的用琥珀色区分，hover 时完全显现。
-            // 不再放独立角标，避免和卡片左上角的阶段角标抢位置。
-            h('button', {
-              type: 'button', key: 'labelEdit',
-              className: `dg-labelBtn${isManual ? ' dg-labelBtnManual' : ''}`,
-              'data-gallery-label-edit': item.relPath,
-              title: t('labelEditHint'),
-              onClick: (e) => {
-                e.stopPropagation(); e.preventDefault()
-                openLabelDialog(item)
-              },
-            }, '✎'),
+            // 2026-12-26：三类卡片（图片 / 文件 / 音视频）统一右上角两个按钮
+            ...cardActionButtons(item),
             // 多选框（批量模式下常显，或已选中时显示）
             showCheckbox
               ? h('button', {
@@ -15209,52 +15363,65 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           ])
         } else {
         // 音视频：卡片直接播放（不走图片查看器）
-      const mediaGridChildren = visibleItems.map((item) => wrapCard(h(MediaCard, {
-        key: item.relPath,
-        item,
-        t,
-        limiter: limiter.current,
-        absPath: (typeof item?.absPath === 'string' && item.absPath !== ''
-          ? item.absPath
-          : buildAbsPath(data === null ? '' : data.root, item.relPath)),
-        onPlay: (target) => setMediaPlaying(target),
-        // v0.17.0：双击写进输入框（当前对话的媒体卡）
-        onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
-        onContextMenu: openContextMenu,
-      }), item, item.relPath))
-
       // v1.6.3：扁平视图（当前对话）也按同一份同名表标注目录，
       // 否则「图片」视图会与分组视图两套口径（分组有提示、扁平没有）。
       const flatNameCounts = countNamesOf(visibleItems)
-      const gridChildren = visibleItems.map((item) => wrapCard(kind === 'file'
+      // 2026-12-26：单张卡片构造抽成函数，分时段与非分时段共用，行为完全一致。
+      const renderFlatCard = (item) => wrapCard(kind === 'media'
+        ? h(MediaCard, {
+            key: item.relPath,
+            item, t, limiter: limiter.current,
+            absPath: (typeof item?.absPath === 'string' && item.absPath !== ''
+              ? item.absPath
+              : buildAbsPath(data === null ? '' : data.root, item.relPath)),
+            onPlay: (target) => setMediaPlaying(target),
+            onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
+            onContextMenu: openContextMenu,
+          })
+        : kind === 'file'
           // 2026-12-03：文件视图与图片视图共用同一套卡（含文本 / 图纸 / PDF 预览），
           // 只多挂一组文件专属交互（类型徽标 + 三个快捷按钮）。
           ? h(Card, {
               key: item.relPath,
-              item,
-              t,
-              limiter: limiter.current,
-              nameCounts: flatNameCounts,
+              item, t, limiter: limiter.current, nameCounts: flatNameCounts,
               absPath: (typeof item?.absPath === 'string' && item.absPath !== ''
-          ? item.absPath
-          : buildAbsPath(data.root, item.relPath)),
+                ? item.absPath
+                : buildAbsPath(data.root, item.relPath)),
               onContextMenu: openContextMenu,
-              // v0.17.0：双击写进输入框（当前对话的文件卡）
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
               ...fileCardExtras(item),
             })
           : h(Card, {
               key: item.relPath,
-              item,
-              t,
-              limiter: limiter.current,
-              nameCounts: flatNameCounts,
+              item, t, limiter: limiter.current, nameCounts: flatNameCounts,
               onContextMenu: openContextMenu,
-              // v0.17.0：双击写进输入框（扁平视图）
               onDoubleClick: (target, event) => { handleCardDoubleClick(target, event) },
               onOpen: (opened, anchorEl) => openViewer(visibleItems.indexOf(opened), anchorEl, visibleItems),
-            }), item, item.relPath))
-      // 2026-12-02：今日产出分区。按成稿 / 过程稿角标显示，与「引用资料」彻底分开。
+            }), item, item.relPath)
+      const gridClass = `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}${kind === 'media' ? ' dg-mediaGrid' : ''}`
+      // 2026-12-26：分时段只对「当前对话」扁平主列表生效（全局分组视图不动）。
+      const timeSegments = scope === 'session' ? dgTimeSegmentsOf(visibleItems) : []
+      const flatGridNode = timeSegments.length > 0
+        ? h('div', { className: 'dg-timeSegWrap', key: 'timeSegWrap' }, timeSegments.map((seg) => {
+            const open = Object.prototype.hasOwnProperty.call(timeSegOpen, seg.key)
+              ? timeSegOpen[seg.key]
+              : seg.defaultOpen
+            return h('div', { className: 'dg-timeSeg', key: seg.key }, [
+              h('button', { type: 'button', className: 'dg-hiddenHead dg-timeSegHead',
+                'data-gallery-time-seg': seg.key,
+                onClick: () => setTimeSegOpen((prev) => ({ ...prev, [seg.key]: !open })),
+              }, [
+                h('span', { className: `dg-hiddenArrow${open ? ' dg-hiddenArrowOpen' : ''}`, key: 'a' }, '▶'),
+                h('span', { key: 't' }, t(seg.label)),
+                h('span', { className: 'dg-hiddenCount', key: 'c' }, format(t('groupCount'), { count: seg.items.length })),
+              ]),
+              open
+                ? h('div', { className: gridClass, key: 'grid' }, seg.items.map(renderFlatCard))
+                : null,
+            ])
+          }))
+        : h('div', { className: gridClass, key: 'grid' }, visibleItems.map(renderFlatCard))
+      // 2026-12-02：本批产出分区。按成稿 / 过程稿角标显示，与「引用资料」彻底分开。
       const deliveredSectionNode = deliveredItems.length > 0
         ? h('div', { className: 'dg-deliveredSection', key: 'deliveredSection' }, [
             // 2026-12-02：去掉文字「?」。老板看到的是一个孤零零的问号（旧版本没定义
@@ -15264,7 +15431,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             ]),
             h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}`, key: 'grid' }, deliveredItems.map((item) => {
               // relPath 带 @@delivery@@ 前缀，raw / marks / media 路由都认它；
-              // 本分区是今日产出，角标按成稿 / 过程稿显示。
+              // 本分区是本批产出，角标按成稿 / 过程稿显示。
               const inner = kind === 'media'
                 ? h(MediaCard, {
                     key: item.relPath, item, t, limiter: limiter.current,
@@ -15297,6 +15464,8 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                 title: t('deliveredHint') + '\n' + String(item.absPath ?? ''),
               }, [
                 inner,
+                // 2026-12-26：本批产出右上角补齐「复制文件 / 改标签」，与资产预览列表一致
+                ...cardActionButtons(item),
                 h('span', { className: 'dg-deliveredBadge', key: 'badge' }, t(item.category === 'final' ? 'catFinal' : item.category === 'input' ? 'catInput' : 'catIntermediate')),
               ])
             })),
@@ -15380,8 +15549,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             referencedSectionNode,
             batchFolderNode,
             (visibleItems.length > 0
-
-              ? h('div', { className: `dg-grid${kind === 'file' ? ' dg-fileGrid' : ''}${kind === 'media' ? ' dg-mediaGrid' : ''}`, key: 'grid' }, kind === 'media' ? mediaGridChildren : gridChildren)
+              ? flatGridNode
               : (deliveredItems.length > 0 || referencedItems.length > 0) ? null
                 : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
 
@@ -16043,6 +16211,73 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           ])
         : null
 
+      const versionLayer = versionOpen
+        ? h('div', {
+            className: 'dg-settingsLayer', key: 'versionLayer',
+            onClick: (event) => { if (event.target === event.currentTarget) setVersionOpen(false) },
+          }, [
+            h('div', { className: 'dg-settings', key: 'panel', role: 'dialog', 'aria-modal': true,
+              'data-gallery-version-panel': true }, [
+              h('div', { className: 'dg-settingsHead', key: 'head' }, [
+                h('span', { className: 'dg-settingsTitle', key: 'title' }, t('versionTitle')),
+                h('button', {
+                  type: 'button', className: 'dg-btn dg-btnSmall', key: 'recheck',
+                  'data-gallery-version-recheck': true,
+                  disabled: versionInfo?.status === 'loading',
+                  onClick: () => loadVersionInfo(true),
+                }, versionInfo?.status === 'loading' ? t('versionChecking') : t('versionRecheck')),
+                h('button', {
+                  type: 'button', className: 'dg-btn dg-btnSmall', key: 'close',
+                  'data-gallery-version-close': true,
+                  onClick: () => setVersionOpen(false),
+                }, '✕'),
+              ]),
+              h('div', { className: 'dg-settingsBody', key: 'body' }, [
+                h('div', { className: 'dg-versionRow', key: 'cur' }, [
+                  h('span', { key: 'k' }, t('versionCurrent')),
+                  h('span', { className: 'dg-versionVal', key: 'v',
+                    'data-gallery-version-current': true },
+                    versionInfo?.current ? `v${versionInfo.current}` : '—'),
+                ]),
+                h('div', { className: 'dg-versionRow', key: 'lat' }, [
+                  h('span', { key: 'k' }, t('versionLatest')),
+                  h('span', { className: 'dg-versionVal', key: 'v',
+                    'data-gallery-version-latest': true },
+                    versionInfo?.latest ? `v${versionInfo.latest}` : '—'),
+                ]),
+                versionInfo?.status === 'loading'
+                  ? h('div', { className: 'dg-versionNote', key: 'note' }, t('versionChecking'))
+                  : versionHasUpdate
+                    ? h('div', { className: 'dg-versionNote dg-versionNoteWarn', key: 'note',
+                        'data-gallery-version-update': true }, t('versionHasUpdate'))
+                    : versionInfo?.status === 'done'
+                      ? h('div', { className: 'dg-versionNote', key: 'note',
+                          'data-gallery-version-ok': true }, t('versionUpToDate'))
+                      : h('div', { className: 'dg-versionNote', key: 'note',
+                          'data-gallery-version-unknown': true }, t('versionOffline')),
+                h('div', { className: 'dg-versionNote', key: 'footNote' }, t('versionNote')),
+                h('div', { className: 'dg-versionFoot', key: 'foot' }, [
+                  versionInfo?.releaseUrl
+                    ? h('a', { className: 'dg-versionLink', key: 'link',
+                        href: versionInfo.releaseUrl, target: '_blank', rel: 'noopener noreferrer',
+                        'data-gallery-version-link': true }, t('versionReleaseLink'))
+                    : null,
+                  versionInfo?.releaseUrl
+                    ? h('button', { type: 'button', className: 'dg-btn dg-btnSmall', key: 'copy',
+                        'data-gallery-version-copy': true,
+                        onClick: () => { void copyText(versionInfo.releaseUrl) },
+                      }, t('versionCopyLink'))
+                    : null,
+                  versionInfo?.checkedAt
+                    ? h('span', { className: 'dg-versionTime', key: 'at' },
+                        format(t('versionCheckedAt'), { time: formatTime(versionInfo.checkedAt) }))
+                    : null,
+                ]),
+              ]),
+            ]),
+          ])
+        : null
+
       // 反馈篮（S3-a）：列出已标记条目 + 带批注的卡片（v0.14.3 批注并入反馈）
       // 批注属于「反馈」这一侧：它不进 marks（不参与表态/筛选/落盘），
       // 但只要有批注，这张卡就出现在反馈篮里，草稿会按 Annotation N 逐条带出说明与框选区域。
@@ -16445,6 +16680,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         mediaLayer,
         settingsLayer,
         exportHistoryLayer,
+        versionLayer,
         ctxLayer,
         groupMenuLayer,
         pasteLayer,

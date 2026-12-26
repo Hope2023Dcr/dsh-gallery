@@ -2521,6 +2521,21 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     manualLabels = (await readLabels(opts.settingsFile)).labels ?? {}
   } catch { /* 读不到就老老实实用机器标签，不阻断扫描 */ }
 
+  // 2026-12-26：交付分区（本批产出 / 全局当前组 / 历史组）的 relPath 是
+  // @@delivery@@<enc(abs)> 形态，不进上面的 matches 循环，此前从未应用 manualLabels。
+  // 所以在「本批产出」里手动把「成稿」改「过程稿」，labels 写了、前端也认得
+  // （琥珀印记），但重扫后角标仍显示自动判定的「成稿」。这里按 relPath 统一补齐；
+  // 返回浅拷贝，绝不原地改 scopeInfo / session-index 的缓存对象。
+  const applyManualToDelivery = (d) => {
+    if (d === null || typeof d !== 'object') return d
+    const rel = String(d?.relPath ?? '')
+    const manual = rel === '' ? undefined : manualLabels[rel]
+    if (manual !== undefined && LABEL_CATEGORIES.includes(manual?.category)) {
+      return { ...d, category: manual.category, categoryManual: true }
+    }
+    return d.categoryManual === true ? { ...d, categoryManual: false } : d
+  }
+
   // 给每个条目附加「分类」和「所属对话」
   for (const item of matches) {
     const abs = item.absPath !== undefined
@@ -2761,6 +2776,9 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     }
   }
 
+  // 2026-12-26：本批产出（含根内提升项，relPath 已换成 @@delivery@@）应用手动标签
+  delivered = delivered.map(applyManualToDelivery)
+
   matches.sort((a, b) => b.mtime - a.mtime)
   const total = matches.length
   // 分页：每页 maxItems 条，保留 total 供页码条使用
@@ -2869,6 +2887,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         try { referencedAbsSet.add(path.resolve(p).toLowerCase()) } catch { /* 跳过 */ }
       }
     }
+    globalCurrentDeliveries = globalCurrentDeliveries.map(applyManualToDelivery)
     for (const d of globalCurrentDeliveries) {
       if (d === null || typeof d !== 'object') continue
       if (!deliveryKindMatch(d)) continue
@@ -2911,14 +2930,15 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         const rel = String(d.relPath ?? '')
         if (rel === '' || seenDeliveryRels.has(rel)) continue
         seenDeliveryRels.add(rel)
-        globalHistoryDeliveries.push(d)
+        const md = applyManualToDelivery(d)
+        globalHistoryDeliveries.push(md)
         allItemsSummary.push({
           absPath: d.absPath,
           relPath: rel,
           sessionId: rootId,
           sessionTitle: String(rootEntry?.title ?? entry.title ?? ''),
           sessionCreatedAt: Number(rootEntry?.createdAt) || Number(entry.createdAt) || 0,
-          category: d.category,
+          category: md.category,
           mtime: d.mtime,
           width: d.width ?? null,
           height: d.height ?? null,

@@ -12,9 +12,11 @@ const CLIENT = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const SCAN = fs.readFileSync(new URL('../host/scan.js', import.meta.url), 'utf8')
 const HTTP = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
 
-test('U1 前端有「今日产出 / 引用资料」两块分区与各自角标（2026-12-21 改名）', () => {
-  assert.ok(CLIENT.includes("deliveredSection: '今日产出'"))
+test('U1 前端有「本批产出 / 引用资料」两块分区与各自角标（2026-12-26 方案 B 改名）', () => {
+  assert.ok(CLIENT.includes("deliveredSection: '本批产出'"))
   assert.equal(CLIENT.includes("deliveredSection: '本次产出'"), false, '旧名「本次产出」不该再出现')
+  assert.equal(CLIENT.includes("deliveredSection: '今日产出'"), false, '旧名「今日产出」不该再出现')
+  assert.equal(CLIENT.includes("deliveredSection: '本次交付'"), false, '旧名「本次交付」不该再出现')
   assert.ok(CLIENT.includes("referencedSection: '引用资料'"))
   assert.ok(CLIENT.includes("referencedBadge: '引用'"))
   assert.ok(CLIENT.includes('dg-deliveredBadge'))
@@ -43,10 +45,12 @@ test('U4 交付卡片可查看/引用/标记，但不挂删除/移动/改标签�
   assert.ok(section.includes('onDoubleClick: (target, ev) => { handleCardDoubleClick(target, ev) }'))
   assert.ok(section.includes('onContextMenu: openContextMenu'))
   assert.equal(section.includes('window.open('), false)
-  // 危险操作不在卡片层挂；由 ctxMenu.isDelivery 在菜单层统一屏蔽
+  // 2026-12-26：本批产出右上角补齐「复制文件 / 改标签」，与资产预览列表共用
+  assert.ok(section.includes('...cardActionButtons(item)'))
+  // 危险操作仍不在卡片层挂；由 ctxMenu.isDelivery 在菜单层统一屏蔽
   assert.equal(section.includes('onWriteDraft'), false)
-  assert.equal(section.includes('doCopyAssets'), false)
-  assert.equal(section.includes('data-gallery-label-edit'), false)
+  assert.equal(section.includes('onDelete'), false)
+  assert.equal(section.includes('onHide'), false)
 })
 
 test('U7 交付项右键菜单放开复制文件/打开所在位置，继续屏蔽删除/隐藏/改标签', () => {
