@@ -2,7 +2,7 @@
 
 **Agent 干活不再黑箱。** 图片、文件、音视频写进磁盘就在右侧栏出现；不满意，当场圈出来告诉它。
 
-> 🎬 2 分钟功能演示：[B站 · 产出台](https://www.bilibili.com/video/BV1wvsq63Eei/)
+> 🎬 4 分钟完整介绍：[B站 · 产出台](https://www.bilibili.com/video/BV1ea1fzsERd/)
 
 ![产出台界面一览](docs/screenshots/00-hero.jpg)
 
