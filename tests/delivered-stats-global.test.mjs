@@ -59,13 +59,14 @@ function configOf(f) {
   }
 }
 
-test('T1 当前对话：根内为空时，交付数单独给出、分类统计不为 0', async () => {
+test('T1 当前对话：根内为空时，根外交付并入主列表、分类统计不为 0', async () => {
   const f = makeFixture()
   try {
     const res = await scanGallery(configOf(f), 'image', 'session', 'session-stats', 1)
-    assert.equal(res.total, 0, 'total 仍是资产根内条数，分页页码靠它')
-    assert.equal(res.delivered.length, 2)
-    assert.equal(res.deliveredTotal, 2, '顶部总数要把交付加上')
+    assert.equal(res.total, 2, '2026-12-28：根外交付并入 matches，total 含它们')
+    assert.equal(res.items.length, 2, '交付进了主列表，不再单独成区')
+    assert.equal(res.delivered.length, 0, '旧交付分区字段保留为空')
+    assert.equal(res.deliveredTotal, 0, '交付已计入 total，不再额外叠加')
     assert.equal(res.counts.final, 2, 'present 过的交付记成稿，统计不能是 0')
     assert.equal(res.counts.intermediate, 0)
   } finally {
@@ -96,8 +97,8 @@ test('T3 交付项按画廊类型分账：图片不进音视频统计', async ()
   try {
     const media = await scanGallery(configOf(f), 'media', 'session', 'session-stats', 1)
     assert.equal(media.deliveredTotal, 0, 'png 不该算进音视频')
-    assert.equal(media.delivered.filter((x) => x.extension === '.png').length, 2,
-      'delivered 原样下发，前端按类型分流')
+    assert.equal(media.items.filter((x) => x.extension === '.png').length, 0,
+      '2026-12-28：合并前先按当前画廊类型过滤，png 不进音视频主列表')
     const g = await scanGallery(configOf(f), 'media', 'global', 'session-stats', 1)
     assert.equal((g.groups ?? []).some((x) => x.sessionId === 'session-stats'), false,
       '音视频视图下这个组没有内容，不该凭空出现')

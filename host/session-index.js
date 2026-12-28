@@ -56,7 +56,9 @@ let indexRootsKey = ''
 // v7：SVG 从图片类改归文件类（mediaType 由 VIEW_IMAGE_EXTS 判定），缓存里的
 // 旧 mediaType='image' 会让交付/引用分区把它塞回图片视图，必须重建。
 // v8：OBJ / DAE 纳入文件白名单（与 STL 同等），旧索引里根本没有这两类条目。
-const DISK_CACHE_VERSION = 8
+// v9：2026-12-28 口径统一 —— outsideProduced 纳入引用资料（origin='reference'，按对话读取时刻
+// 允许老图），旧缓存里没有引用条目且不带 origin / dialogAt，必须整体重建。
+const DISK_CACHE_VERSION = 9
 
 /** 缓存文件路径：设置文件同目录（DSH_HOME 下）。 */
 export function sessionIndexCacheFileFor(settingsFile) {
@@ -310,7 +312,8 @@ function describeOutsideProduced(abs, meta = {}) {
   if (ext === '') return null
   if (MACHINE_FILE_EXTS.has(ext)) return null
   const presentedAt = Number(meta.presentedAt) || 0
-  if (presentedAt === 0 && Number(meta.sessionStartMs) > 0 && st.mtimeMs < meta.sessionStartMs) return null
+  // 引用资料按「对话读取时刻」落位，老图也允许进（与 session 视图 allowOld 一致）
+  if (meta.allowOld !== true && presentedAt === 0 && Number(meta.sessionStartMs) > 0 && st.mtimeMs < meta.sessionStartMs) return null
   let width = null
   let height = null
   if (VIEW_IMAGE_EXTS.has(ext)) {
@@ -337,7 +340,8 @@ function describeOutsideProduced(abs, meta = {}) {
     description: '',
     deliveryAbs: abs,
     category: typeof meta.category === 'string' ? meta.category : 'intermediate',
-    origin: 'produced',
+    origin: meta.origin === 'reference' ? 'reference' : 'produced',
+    ...(Number(meta.dialogAt) > 0 ? { dialogAt: Number(meta.dialogAt) } : {}),
     outsideRoot: true,
   }
 }
@@ -412,10 +416,18 @@ export async function buildSessionIndex(sessionsDir, opts, deps) {
           const hasEvidence = info.presented === true || info.written === true
             || info.viewed === true || info.bashMentioned === true
           if (hasEvidence) {
+            // 与 session 视图 collectSessionOutsideAssets 同一把尺：
+            // present / write / bash 提及 = 产出；只有 read_image 看过 = 引用资料。
+            const isProduced = info.presented === true || info.written === true
+              || info.bashMentioned === true
+            const isRef = !isProduced && info.viewed === true
             const rec = describeOutsideProduced(abs, {
               sessionStartMs: meta.createdAt,
               presentedAt: info.presented === true ? (info.lastMs || 0) : 0,
-              category: info.presented === true ? 'final' : 'intermediate',
+              category: isRef ? 'input' : (info.presented === true ? 'final' : 'intermediate'),
+              origin: isRef ? 'reference' : 'produced',
+              allowOld: isRef,
+              dialogAt: isRef ? (info.lastMs || 0) : 0,
             })
             if (rec !== null) outsideProduced.push(rec)
           }

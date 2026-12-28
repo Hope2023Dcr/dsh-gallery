@@ -30,10 +30,6 @@ import { makeDerivedName, bumpName, pngBufferFrom, imageBufferFrom, tmpPathFor }
 import { readClipboardFilePaths, writeClipboardFilePaths, internalClipboardPaths, pasteFilesIntoDir } from './clipboard.js'
 import { buildLinkedMaskIndex, framesFilePath, readFrames } from './frames.js'
 import { runRefreshSelfCheck } from './refresh-selfcheck.js'
-import { createVersionChecker } from './version.js'
-
-// 方案 A（2026-12-26）：版本检查器，只查 npmmirror latest，超时/离线静默、6h 缓存。
-const checkPluginVersion = createVersionChecker()
 
 /**
  * 列表请求的短缓存 + 并发去重（加载提速，不改变返回内容与分组顺序）。
@@ -3502,16 +3498,6 @@ export function registerOpsRoute(ctx, config) {
 
           }
 
-
-
-          // 方案 A：版本检查（只提示不更新；联网失败静默返回 latest:null）
-          if (op === 'versionCheck') {
-            try {
-              return json(await checkPluginVersion(body?.force === true))
-            } catch {
-              return json({ ok: true, current: '', latest: null, hasUpdate: false, checkedAt: Date.now(), releaseUrl: '' })
-            }
-          }
 
           return json({ ok: false, error: { code: 'unknown-op', message: `未知操作：${op}` } }, 400)
 

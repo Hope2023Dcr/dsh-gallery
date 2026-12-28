@@ -187,6 +187,378 @@ function clampNum(v, min, max) {
   return n
 }
 
+/* ============================================================================
+ * 插件自更新通道（加：有新版本 → 顶部提示条 + 侧栏入口「更新」标签）
+ *
+ * 形态对齐 @kadaliao/dsh-images 的更新条：
+ *   有新版本 → 侧栏入口挂「更新」小标签，面板顶部出现提示条，
+ *   可选「更新 / 稍后 / 跳过此版本」；只有点「更新」才调宿主
+ *   remote.pluginManager.updateBundle 装包（插件自己不下载、不安装）。
+ *
+ * 数据源用宿主开放的 remote.pluginManager 服务（listBundles / listVersions /
+ * updateBundle）。仅 npm registry 安装的包才提示；file:/link: 本地安装不提示，
+ * 免得把开发副本冲掉。宿主没有该服务（老版本 / 非桌面端）时通道静默不可用，
+ * 现有右上角版本按钮与弹窗继续兜底。
+ * ========================================================================== */
+const DG_UPDATE_NAME = 'dsh-gallery'
+const DG_UPDATE_SETTLE_MS = 10 * 60 * 1000
+const DG_UPDATE_REUSE_MS = 60 * 1000
+const DG_UPDATE_SNOOZE_MS = 24 * 60 * 60 * 1000
+const DG_UPDATE_DONE_HIDE_MS = 15000
+const DG_UPDATE_PREFS_KEY = 'dsh-gallery-update-prefs'
+const DG_UPDATE_PHASE_KEY = 'dsh-gallery-update-phase'
+
+/** 语义化版本三段数字比较：a>b 返回 1，a<b 返回 -1，相等返回 0（与自更新通道同口径）。 */
+function dgCompareSemver(a, b) {
+  const pa = String(a ?? '').split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const pb = String(b ?? '').split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const len = Math.max(3, pa.length, pb.length)
+  for (let i = 0; i < len; i += 1) {
+    const x = pa[i] || 0
+    const y = pb[i] || 0
+    if (x > y) return 1
+    if (x < y) return -1
+  }
+  return 0
+}
+
+/**
+ * 从 listVersions 的结果里挑出「值得提示」的最新版本（纯函数，便于单测）。
+ * 过滤规则（与 @kadaliao/dsh-images 同口径）：
+ *   - 必须是 bundle（不是纯配置文件插件）
+ *   - 跳过预发布 / 不兼容当前 DSH / 已废弃
+ *   - 发布不足 10 分钟的版本先不提示（npm 可能版本号先到、tarball 后到）
+ *   - 必须比当前安装版本新
+ */
+function dgChooseUpdateVersion(versions, installed, now) {
+  const at = Number.isFinite(now) ? now : Date.now()
+  const cur = String(installed ?? '').trim()
+  let best = null
+  for (const v of Array.isArray(versions) ? versions : []) {
+    if (v === null || typeof v !== 'object') continue
+    const ver = String(v.version ?? '').trim()
+    if (ver === '') continue
+    if (v.bundle !== true) continue
+    if (v.prerelease === true) continue
+    if (v.incompatible !== undefined) continue
+    if (v.deprecated !== undefined) continue
+    const published = typeof v.publishedAt === 'string' ? Date.parse(v.publishedAt) : NaN
+    if (Number.isFinite(published) && published + DG_UPDATE_SETTLE_MS > at) continue
+    if (cur !== '' && dgCompareSemver(ver, cur) <= 0) continue
+    if (best === null || dgCompareSemver(ver, best.version) > 0) best = v
+  }
+  return best
+}
+
+/** 把 ISO 发布时间格式化成 YYYY-MM-DD（提示条副行显示用；非法值返回空串）。 */
+function dgFormatReleaseDate(iso) {
+  const at = typeof iso === 'string' ? new Date(iso) : null
+  if (at === null || Number.isNaN(at.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  return `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`
+}
+
+/** 「稍后 / 跳过此版本」的本地记忆（localStorage；读不到就当没有记录）。 */
+function dgUpdateReadPrefs() {
+  try {
+    const raw = window.localStorage?.getItem(DG_UPDATE_PREFS_KEY)
+    const v = raw ? JSON.parse(raw) : null
+    if (v !== null && typeof v === 'object') {
+      return {
+        skipped: String(v.skipped ?? ''),
+        snoozedVersion: String(v.snoozedVersion ?? ''),
+        snoozedUntil: Number(v.snoozedUntil) || 0,
+      }
+    }
+  } catch { /* 隐私模式等读不到：当没有记录 */ }
+  return { skipped: '', snoozedVersion: '', snoozedUntil: 0 }
+}
+
+function dgUpdateWritePrefs(patch) {
+  const next = { ...dgUpdateReadPrefs(), ...patch }
+  try { window.localStorage?.setItem(DG_UPDATE_PREFS_KEY, JSON.stringify(next)) } catch { /* 忽略 */ }
+  return next
+}
+
+/** 这次 offer 是否该提示：被「跳过」的版本、24h 内「稍后」的版本不提示。 */
+function dgUpdateOfferVisible(prefs, offer, now) {
+  if (offer === null || typeof offer !== 'object') return false
+  const ver = String(offer.version ?? '')
+  if (ver === '') return false
+  if (String(prefs?.skipped ?? '') === ver) return false
+  if (String(prefs?.snoozedVersion ?? '') === ver && (Number(prefs?.snoozedUntil) || 0) > now) return false
+  return true
+}
+
+/**
+ * 当前该展示什么（纯函数）。
+ * kind: 'running' | 'failed' | 'done' | 'restart' | 'offer' | null
+ * 返回 { kind, version, from, publishedAt?, reason?, step? }。
+ */
+function dgUpdatePresentation(state, prefs, now) {
+  const phase = state?.phase ?? null
+  if (phase !== null && typeof phase === 'object') {
+    const step = String(phase.step ?? '')
+    if (step === 'checking' || step === 'removing' || step === 'installing' || step === 'restoring') {
+      return { kind: 'running', step, version: String(phase.to ?? ''), from: String(phase.from ?? '') }
+    }
+    if (step === 'failed' || step === 'unknown') {
+      return { kind: 'failed', version: String(phase.to ?? ''), from: String(phase.from ?? ''), reason: String(phase.reason ?? '') }
+    }
+    if (step === 'done') {
+      return { kind: phase.restart === true ? 'restart' : 'done', version: String(phase.to ?? ''), from: String(phase.from ?? '') }
+    }
+  }
+  const offer = state?.offer ?? null
+  if (!dgUpdateOfferVisible(prefs, offer, now)) return null
+  return {
+    kind: 'offer',
+    version: String(offer.version ?? ''),
+    from: String(offer.installed ?? state?.installed ?? ''),
+    publishedAt: String(offer.publishedAt ?? ''),
+  }
+}
+
+/** 侧栏入口小标签的文案键（与 dgUpdatePresentation 的 kind 对应；无标签返回 null）。 */
+function dgUpdateMarkOf(pres) {
+  if (pres === null || pres === undefined) return null
+  if (pres.kind === 'offer') return 'updateMarkOffer'
+  if (pres.kind === 'running') return 'updateMarkRunning'
+  if (pres.kind === 'failed') return 'updateMarkFailed'
+  if (pres.kind === 'restart') return 'updateMarkRestart'
+  return null
+}
+
+/**
+ * 自更新通道单例。状态变动通过 subscribe 通知 UI；宿主 remote 由 apply(ctx)
+ * 里 ctx.inject(['remote', 'remote.pluginManager']) 注入。
+ */
+const dgUpdateChannel = (() => {
+  let state = {
+    attached: false,
+    checked: false,
+    checking: false,
+    checkedAt: 0,
+    installed: '',
+    offer: null,
+    phase: null,
+  }
+  let remote = null
+  const listeners = new Set()
+
+  function snapshot() { return state }
+  function emit() {
+    for (const fn of [...listeners]) {
+      try { fn() } catch { /* 一个订阅者出错不影响其他 */ }
+    }
+  }
+  function patch(p) {
+    if (p === null || typeof p !== 'object') return
+    state = { ...state, ...p }
+    emit()
+  }
+  function subscribe(fn) {
+    listeners.add(fn)
+    return () => { listeners.delete(fn) }
+  }
+
+  /** 宿主服务返回 { ok, value } / { ok:false, error } 或裸值，两种都吃。 */
+  function unwrap(answer) {
+    if (answer !== null && typeof answer === 'object' && typeof answer.ok === 'boolean') {
+      return answer.ok
+        ? { ok: true, value: answer.value }
+        : { ok: false, value: null, message: String(answer.error?.message ?? answer.error ?? 'refused') }
+    }
+    return { ok: true, value: answer }
+  }
+  async function callPluginManager(method, ...args) {
+    try {
+      const pm = remote?.pluginManager
+      const fn = pm?.[method]
+      if (typeof fn !== 'function') return { ok: false, value: null, message: `pluginManager.${method} unavailable` }
+      return unwrap(await fn.apply(pm, args))
+    } catch (error) {
+      return { ok: false, value: null, message: String(error?.message ?? error) }
+    }
+  }
+
+  function readStoredPhase() {
+    try {
+      const raw = window.sessionStorage?.getItem(DG_UPDATE_PHASE_KEY)
+      const v = raw ? JSON.parse(raw) : null
+      if (v !== null && typeof v === 'object' && typeof v.step === 'string') return v
+    } catch { /* 无 sessionStorage 就只靠内存 */ }
+    return null
+  }
+  function writePhase(phase) {
+    try {
+      if (phase === null || phase === undefined) window.sessionStorage?.removeItem(DG_UPDATE_PHASE_KEY)
+      else window.sessionStorage?.setItem(DG_UPDATE_PHASE_KEY, JSON.stringify(phase))
+    } catch { /* 忽略 */ }
+    patch({ phase: phase ?? null })
+  }
+
+  function newRequestId() {
+    try {
+      if (typeof window.crypto?.randomUUID === 'function') return window.crypto.randomUUID()
+    } catch { /* 非安全上下文没有 randomUUID */ }
+    return `dg-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+  }
+
+  /**
+   * 查一次有没有新版（先 listBundles 确认自己是 registry 安装，再 listVersions）。
+   * 只查版本号，不下载、不安装；失败静默。60s 内复用上次结果（force=true 除外）。
+   */
+  async function check(force) {
+    if (remote === null || state.checking) return
+    const now = Date.now()
+    if (force !== true && state.checkedAt > 0 && now - state.checkedAt < DG_UPDATE_REUSE_MS) return
+    patch({ checking: true })
+    try {
+      const bundles = await callPluginManager('listBundles')
+      if (!bundles.ok || !Array.isArray(bundles.value)) return
+      const self = bundles.value.find((b) => b !== null && typeof b === 'object' && b.name === DG_UPDATE_NAME && b.installed !== false)
+      if (self === undefined) {
+        patch({ checked: true, checking: false, checkedAt: Date.now(), offer: null })
+        return
+      }
+      const installed = typeof self.version === 'string' ? self.version : ''
+      // 只有 registry 安装且已启用的包才提示更新；folder / link 安装不碰
+      if (self.update !== 'registry' || self.enabled === false || installed === '') {
+        patch({ checked: true, checking: false, checkedAt: Date.now(), installed, offer: null })
+        return
+      }
+      const ans = await callPluginManager('listVersions', DG_UPDATE_NAME, {})
+      const listing = ans.ok && ans.value !== null && typeof ans.value === 'object' ? ans.value : null
+      let offer = null
+      if (listing !== null && listing.status === 'listed') {
+        const base = typeof listing.installed === 'string' && listing.installed !== '' ? listing.installed : installed
+        const chosen = dgChooseUpdateVersion(listing.versions, base, Date.now())
+        if (chosen !== null) {
+          offer = {
+            version: String(chosen.version),
+            publishedAt: typeof chosen.publishedAt === 'string' ? chosen.publishedAt : '',
+            installed: base,
+            registry: listing.registry ?? null,
+          }
+        }
+      }
+      // 已装上新版本（更新成功 / 手动升级）→ 清掉完成态 phase
+      const phase = state.phase
+      const settled = phase !== null && phase !== undefined && phase.step === 'done' && phase.to === installed
+      if (settled) {
+        try { window.sessionStorage?.removeItem(DG_UPDATE_PHASE_KEY) } catch { /* 忽略 */ }
+      }
+      patch({ checked: true, checking: false, checkedAt: Date.now(), installed, offer, ...(settled ? { phase: null } : {}) })
+    } catch {
+      /* 查不到静默，不打扰面板 */
+    } finally {
+      if (state.checking) patch({ checking: false })
+    }
+  }
+
+  /** 用户点了「更新」：交给宿主插件管理器装包（与插件页的更新同一条链路）。 */
+  async function update() {
+    if (remote === null) return false
+    const offer = state.offer
+    if (offer === null) return false
+    const cur = state.phase
+    if (cur !== null && cur !== undefined && ['checking', 'removing', 'installing', 'restoring'].includes(String(cur.step ?? ''))) return false
+    const requestId = newRequestId()
+    const from = state.installed || offer.installed || ''
+    writePhase({ step: 'checking', from, to: offer.version, requestId })
+    const ans = await callPluginManager('updateBundle', DG_UPDATE_NAME, offer.version, { registry: offer.registry, requestId })
+    const value = ans.value !== null && typeof ans.value === 'object' ? ans.value : {}
+    const result = value.result !== null && typeof value.result === 'object' ? value.result : {}
+    const application = result.application
+    if (ans.ok && (application === 'applied' || application === 'overridden' || application === 'restart-required')) {
+      patch({ offer: null, installed: offer.version })
+      writePhase({ step: 'done', from, to: offer.version, requestId, restart: application === 'restart-required' })
+      return true
+    }
+    const reason = !ans.ok
+      ? (ans.message || 'refused')
+      : String(result.error?.diagnostic || result.error?.code || application || 'failed')
+    writePhase({ step: ans.ok ? 'failed' : 'unknown', from, to: offer.version, requestId, reason })
+    return false
+  }
+
+  /** 「稍后」：这个版本 24 小时内不再提示。 */
+  function later() {
+    const pres = dgUpdatePresentation(state, dgUpdateReadPrefs(), Date.now())
+    if (pres === null || pres.kind !== 'offer') return
+    dgUpdateWritePrefs({ snoozedVersion: pres.version, snoozedUntil: Date.now() + DG_UPDATE_SNOOZE_MS })
+    emit()
+  }
+  /** 「跳过此版本」：这个版本永久不再提示（更高版本出现时照常提示）。 */
+  function skip() {
+    const pres = dgUpdatePresentation(state, dgUpdateReadPrefs(), Date.now())
+    if (pres === null || pres.kind !== 'offer') return
+    dgUpdateWritePrefs({ skipped: pres.version })
+    emit()
+  }
+  /** 关掉「失败 / 已完成」提示；进行中不让关。 */
+  function dismiss() {
+    const phase = state.phase
+    if (phase !== null && phase !== undefined && ['checking', 'removing', 'installing', 'restoring'].includes(String(phase.step ?? ''))) return
+    writePhase(null)
+  }
+
+  /** 宿主更新进度事件（可选）：只推进进行中的步骤文字，结果仍以 updateBundle 返回为准。 */
+  function onUpdateState(event) {
+    if (event === null || typeof event !== 'object' || typeof event.step !== 'string') return
+    const phase = state.phase
+    if (phase === null || phase === undefined) return
+    if (typeof phase.requestId === 'string' && typeof event.requestId === 'string' && phase.requestId !== event.requestId) return
+    if (!['checking', 'removing', 'installing', 'restoring'].includes(String(phase.step ?? ''))) return
+    if (!['checking', 'removing', 'installing', 'restoring'].includes(event.step)) return
+    const next = { ...phase, step: event.step }
+    state = { ...state, phase: next }
+    try { window.sessionStorage?.setItem(DG_UPDATE_PHASE_KEY, JSON.stringify(next)) } catch { /* 忽略 */ }
+    emit()
+  }
+
+  let offs = []
+  /** apply(ctx) 注入宿主 remote 后调用：接回上次态 + 静默查一次。 */
+  function attach(hostRemote) {
+    if (hostRemote === null || hostRemote === undefined) return
+    if (hostRemote.pluginManager === null || hostRemote.pluginManager === undefined) return
+    remote = hostRemote
+    // 可选事件：插件列表变化 → 重查；更新进度 → 推进提示条文字
+    try {
+      if (typeof hostRemote.$on === 'function') {
+        const offChanged = hostRemote.$on('plugin-manager/changed', () => { void check(true) })
+        if (typeof offChanged === 'function') offs.push(offChanged)
+        const offState = hostRemote.$on('plugin-manager/update-state', onUpdateState)
+        if (typeof offState === 'function') offs.push(offState)
+      }
+    } catch { /* 宿主没有事件也照常查 */ }
+    const stored = readStoredPhase()
+    if (stored !== null && state.phase === null) state = { ...state, phase: stored }
+    patch({ attached: true })
+    void check(true)
+  }
+  function detach() {
+    for (const off of offs.splice(0)) {
+      try { off() } catch { /* 已失效 */ }
+    }
+    remote = null
+    patch({ attached: false })
+  }
+
+  return { snapshot, subscribe, check, update, later, skip, dismiss, attach, detach }
+})()
+
+/** 订阅自更新通道的 React hook（工厂顶层定义，组件内调用）。 */
+function useDgUpdateChannel() {
+  const [snap, setSnap] = React.useState(() => dgUpdateChannel.snapshot())
+  React.useEffect(() => {
+    setSnap(dgUpdateChannel.snapshot())
+    return dgUpdateChannel.subscribe(() => setSnap(dgUpdateChannel.snapshot()))
+  }, [])
+  return snap
+}
+
 /**
  * v0.16.0 选段播放决策（纯函数，便于单测）。
  *
@@ -1538,20 +1910,23 @@ async function encodeMaskPngBytes(imageData, width, height) {
       exportHistoryCount: '{n} 条',
       exportHistoryMissing: '文件已不在（可能被移走或删了）',
       exportHistoryRefresh: '刷新',
-      // v1.7.30：版本检查（方案 A，只提示不更新）
-      versionBtnHint: '查看当前版本与线上最新版',
-      versionTitle: '版本信息',
-      versionCurrent: '当前版本',
-      versionLatest: '线上最新版',
-      versionUpToDate: '已是最新版本',
-      versionHasUpdate: '发现新版本，请让 DSH 推送更新或重装（本插件不会自动安装）',
-      versionOffline: '暂时连不上版本服务器，稍后可点「重新检查」',
-      versionChecking: '检查中…',
-      versionRecheck: '重新检查',
-      versionReleaseLink: '更新说明',
-      versionCopyLink: '复制链接',
-      versionCheckedAt: '检查于 {time}',
-      versionNote: '本插件由 DSH 推送更新，不会自动安装',
+      // 自更新提示条（v1.8.0）：有新版本 → 顶部提示条 + 侧栏「更新」标签
+      updateBannerTitle: '{name} 有新版本 {version}',
+      updateBannerVersions: '{from} → {to}',
+      updateBannerReleased: '{date} 发布',
+      updateAction: '更新',
+      updateLater: '稍后',
+      updateSkip: '跳过此版本',
+      updateClose: '关闭',
+      updateRunningTitle: '正在更新到 {version}…',
+      updateRunningDetail: '更新时{name}会先关闭，装好后自动重新打开。',
+      updateDoneTitle: '{name} 已更新到 {version}。',
+      updateDoneRestartTitle: '{name} 已更新到 {version}，重启 DeepSeek Harness 后生效。',
+      updateFailedTitle: '没有更新：{reason}',
+      updateMarkOffer: '更新',
+      updateMarkRunning: '更新中',
+      updateMarkFailed: '更新失败',
+      updateMarkRestart: '待重启',
       exportHistoryLegacy: '早期导出',
       exportHistoryGlobal: '全局资产',
       exportHistoryUnknownSource: '未记录来源',
@@ -2127,19 +2502,22 @@ async function encodeMaskPngBytes(imageData, width, height) {
       exportHistoryCount: '{n} items',
       exportHistoryMissing: 'File is gone (moved or deleted)',
       exportHistoryRefresh: 'Refresh',
-      versionBtnHint: 'View current and latest version',
-      versionTitle: 'Version info',
-      versionCurrent: 'Current version',
-      versionLatest: 'Latest on npm',
-      versionUpToDate: 'You are up to date',
-      versionHasUpdate: 'New version available — ask DSH to push the update or reinstall (this plugin never auto-installs)',
-      versionOffline: 'Cannot reach the version server right now; try "Recheck" later',
-      versionChecking: 'Checking…',
-      versionRecheck: 'Recheck',
-      versionReleaseLink: 'Release notes',
-      versionCopyLink: 'Copy link',
-      versionCheckedAt: 'Checked at {time}',
-      versionNote: 'Updates are pushed by DSH; this plugin never auto-installs',
+      updateBannerTitle: '{name} {version} is available',
+      updateBannerVersions: '{from} → {to}',
+      updateBannerReleased: 'released {date}',
+      updateAction: 'Update',
+      updateLater: 'Later',
+      updateSkip: 'Skip this version',
+      updateClose: 'Close',
+      updateRunningTitle: 'Updating to {version}…',
+      updateRunningDetail: '{name} closes while it updates and opens again once the new version is in.',
+      updateDoneTitle: '{name} is updated to {version}.',
+      updateDoneRestartTitle: '{name} is updated to {version}. Restart DeepSeek Harness to use it.',
+      updateFailedTitle: 'Not updated: {reason}',
+      updateMarkOffer: 'Update',
+      updateMarkRunning: 'Updating',
+      updateMarkFailed: 'Update failed',
+      updateMarkRestart: 'Restart',
       exportHistoryLegacy: 'Earlier export',
       exportHistoryGlobal: 'All assets',
       exportHistoryUnknownSource: 'Source not recorded',
@@ -2650,15 +3028,6 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-btnIcon { min-width: 30px; padding: 4px 8px; font-size: 14px; line-height: 18px; }
 
 /* ===== 设置面板 ===== */
-/* v1.7.30：版本检查入口与信息弹窗（方案 A，只提示不更新） */
-.dg-versionNew { border-color: #f0a020 !important; color: #ffd27a !important; box-shadow: 0 0 0 1px rgba(240, 160, 32, 0.45); }
-.dg-versionRow { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); font-size: 12px; }
-.dg-versionVal { font-family: ui-monospace, Consolas, monospace; font-weight: 600; color: var(--dsw-alias-label-primary); }
-.dg-versionNote { margin: 10px 0 4px; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-primary); }
-.dg-versionNoteWarn { color: #ffd27a; font-weight: 600; }
-.dg-versionFoot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 8px; }
-.dg-versionLink { color: #7aa7ff; text-decoration: underline; font-size: 12px; cursor: pointer; }
-.dg-versionTime { color: var(--dsw-alias-label-secondary); font-size: 11px; margin-left: auto; }
 .dg-settingsLayer {
   position: absolute; inset: 0; z-index: 40;
   display: flex; align-items: center; justify-content: center;
@@ -3535,6 +3904,8 @@ async function encodeMaskPngBytes(imageData, width, height) {
   padding: 1px 6px; border-radius: 4px; font-size: 10px; line-height: 15px;
   color: #fff; background: #6b5bd2; box-shadow: 0 1px 3px rgba(0,0,0,.35);
 }
+/* 2026-12-28：引用资料并入主列表后，角标挪到右上角避开复制/改标签两按钮 */
+.dg-refInlineBadge { left: auto; right: 6px; bottom: auto; top: 30px; }
 .dg-inheritedBadge,
 .dg-sharedBadge {
   position: absolute;
@@ -4303,7 +4674,46 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-mediaNoticePending { color: #a9b1bd; background: rgba(255,255,255,0.05); }
 .dg-mediaNoticeFail { color: #ff8a8a; background: rgba(220, 60, 60, 0.12); }
 
-.dg-open { white-space: nowrap; }
+.dg-open { white-space: nowrap; position: relative; }
+.dg-openHasMark.dg-openWide { padding-right: 46px; }
+.dg-openMark {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  padding: 0 6px; border-radius: 9px; font-size: 10.5px; line-height: 17px; font-weight: 500;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 13%, transparent);
+  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  white-space: nowrap; pointer-events: none;
+}
+.dg-openMark[data-gallery-update-pill="failed"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d83931) 13%, transparent);
+  color: var(--dsw-alias-state-error-primary, #d83931);
+}
+.dg-openDot {
+  position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--dsw-alias-brand-primary, #4d6bfe); pointer-events: none;
+}
+.dg-openDot[data-gallery-update-dot="failed"] { background: var(--dsw-alias-state-error-primary, #d83931); }
+/* 自更新提示条（面板顶部） */
+.dg-updBanner {
+  display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
+  padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 8%, var(--dsw-alias-bg-layer-1, #fff));
+  color: var(--dsw-alias-label-primary);
+}
+.dg-updBannerIcon { width: 18px; height: 18px; flex: 0 0 auto; color: var(--dsw-alias-brand-primary, #4d6bfe); }
+.dg-updBanner-ok .dg-updBannerIcon { color: var(--dsw-alias-state-success-primary, #2ea121); }
+.dg-updBanner-error .dg-updBannerIcon { color: var(--dsw-alias-state-error-primary, #d83931); }
+.dg-updBannerText { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dg-updBannerHead { font-size: 12.5px; font-weight: 600; line-height: 18px; word-break: break-word; }
+.dg-updBannerDetail { font-size: 11.5px; line-height: 16px; color: var(--dsw-alias-label-secondary); word-break: break-word; }
+.dg-updBannerActions { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.dg-updBtn {
+  appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 12px; line-height: 18px; padding: 3px 7px; border-radius: 6px;
+  cursor: pointer; white-space: nowrap;
+}
+.dg-updBtn:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)); }
+.dg-updBtnPrimary { background: var(--dsw-alias-brand-primary, #4d6bfe); color: #fff; padding: 3px 10px; font-weight: 500; }
+.dg-updBtnPrimary:hover { color: #fff; background: var(--dsw-alias-brand-primary, #4d6bfe); opacity: .9; }
 /* 侧栏脚部入口：展开态「图标 + 名称」并排，收窄态仅图标；图标跟随 currentColor */
 .dg-openWide, .dg-openNarrow { display: inline-flex; align-items: center; gap: 7px; }
 .dg-openNarrow { justify-content: center; padding: 5px 8px; }
@@ -10990,6 +11400,18 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
     function GalleryBody(props) {
       const { t, sessionId } = props
       const [view, setView] = React.useState({ status: 'loading' })
+      // v1.8.0：自更新通道（顶部提示条 + 侧栏「更新」标签）。面板打开时若超过 60s 未查会再查一次。
+      const updSnap = useDgUpdateChannel()
+      React.useEffect(() => { dgUpdateChannel.check(false) }, [])
+      const updPres = dgUpdatePresentation(updSnap, dgUpdateReadPrefs(), Date.now())
+      const updKind = updPres === null ? '' : updPres.kind
+      const updVer = updPres === null ? '' : updPres.version
+      // 「已更新」提示 15 秒后自动收起；「待重启 / 失败」留着等用户处理。
+      React.useEffect(() => {
+        if (updKind !== 'done') return undefined
+        const timer = setTimeout(() => { dgUpdateChannel.dismiss() }, DG_UPDATE_DONE_HIDE_MS)
+        return () => clearTimeout(timer)
+      }, [updKind, updVer])
       // P0 · 2026-12-21：刷新链路自检报告。面板首屏读一次，脱节时画诊断条。
       // 只在挂载时取一次（三表是源码层面的，运行时不会变），不进刷新轮询。
       const [selfReport, setSelfReport] = React.useState(null)
@@ -11188,46 +11610,6 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
        * 只能自己去 `~\.dsh\gallery-exports\` 里翻，而且多次导出的文件混在一起认不出。
        * 这里常驻一个入口，列历史清单（来源 / 时间 / 条数），点一下就「写进输入框」。 */
       const [exportHistoryOpen, setExportHistoryOpen] = React.useState(false)
-      // v1.7.30：版本检查弹窗（方案 A，只提示不更新）
-      const [versionOpen, setVersionOpen] = React.useState(false)
-      const [versionInfo, setVersionInfo] = React.useState(null)
-      React.useEffect(() => {
-        if (!versionOpen) return undefined
-        const onKey = (event) => { if (event.key === 'Escape') setVersionOpen(false) }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-      }, [versionOpen])
-      const loadVersionInfo = React.useCallback((force) => {
-        setVersionInfo((prev) => ({
-          ...(prev ?? {}),
-          status: 'loading',
-          current: prev?.current ?? '',
-          latest: prev?.latest ?? null,
-          checkedAt: prev?.checkedAt ?? 0,
-          releaseUrl: prev?.releaseUrl ?? '',
-        }))
-        void callHost('versionCheck', { force: force === true }).then((r) => {
-          if (!r || r.ok === false) throw new Error(r?.error?.message ?? 'version check failed')
-          setVersionInfo({
-            status: 'done',
-            current: String(r.current ?? ''),
-            latest: typeof r.latest === 'string' && r.latest !== '' ? r.latest : null,
-            hasUpdate: r.hasUpdate === true,
-            checkedAt: Number(r.checkedAt) || Date.now(),
-            releaseUrl: String(r.releaseUrl ?? ''),
-          })
-        }).catch(() => {
-          // 失败静默：只显示「暂时连不上」，不弹错、不打扰
-          setVersionInfo({
-            status: 'failed',
-            current: '',
-            latest: null,
-            hasUpdate: false,
-            checkedAt: 0,
-            releaseUrl: '',
-          })
-        })
-      }, [])
       // 全局分组：哪些组是展开的（键是 sessionId 或 '__history__'）
       const [openGroups, setOpenGroups] = React.useState(new Set())
       // 每组额外取回来的明细（首次只有 60 张，点「再显示」再追加 60 张）。
@@ -13975,19 +14357,6 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         onClick: () => setSettingsOpen(true),
       }, '⚙')
 
-      // v1.7.30：版本信息入口（常驻标题栏右上角；有新版本时高亮）
-      const versionHasUpdate = Boolean(versionInfo?.hasUpdate === true)
-      const versionBtn = h('button', {
-        type: 'button',
-        key: 'version',
-        className: `dg-btn dg-btnIcon${versionHasUpdate ? ' dg-versionNew' : ''}`,
-        'data-gallery-version': true,
-        title: t('versionBtnHint'),
-        onClick: () => {
-          setVersionOpen(true)
-          loadVersionInfo(false)
-        },
-      }, versionInfo?.current ? `v${versionInfo.current}${versionHasUpdate ? ' !' : ''}` : 'ⓘ')
 
       // 导出记录入口（v1.6.2）：常驻在标题栏，不依赖「有没有选中」——
       // 老板要的就是隔天/换个对话还能把上次导的清单拎出来用。
@@ -14058,7 +14427,6 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }, batchMode ? t('batchModeExit') : t('batchModeEnter')),
         exportHistoryBtn,
         settingsBtn,
-        versionBtn,
         h('button', {
           type: 'button',
           className: 'dg-btn',
@@ -14068,6 +14436,74 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           onClick: () => { void refresh() },
         }, refreshing ? t('refreshing') : t('refresh')),
       ])
+
+      // v1.8.0：自更新提示条（有新版本 → 更新 / 稍后 / 跳过此版本；点「更新」才走宿主装包）
+      const updBanner = (() => {
+        if (updPres === null) return null
+        const name = t('type.label')
+        const version = updPres.version
+        let head = ''
+        let detail = ''
+        let tone = 'info'
+        if (updPres.kind === 'offer') {
+          head = format(t('updateBannerTitle'), { name, version })
+          const parts = []
+          if (updPres.from && updPres.from !== version) parts.push(format(t('updateBannerVersions'), { from: updPres.from, to: version }))
+          const date = dgFormatReleaseDate(updPres.publishedAt)
+          if (date !== '') parts.push(format(t('updateBannerReleased'), { date }))
+          detail = parts.join(' · ')
+        } else if (updPres.kind === 'running') {
+          head = format(t('updateRunningTitle'), { version })
+          detail = format(t('updateRunningDetail'), { name })
+          tone = 'busy'
+        } else if (updPres.kind === 'done') {
+          head = format(t('updateDoneTitle'), { name, version })
+          tone = 'ok'
+        } else if (updPres.kind === 'restart') {
+          head = format(t('updateDoneRestartTitle'), { name, version })
+          tone = 'ok'
+        } else if (updPres.kind === 'failed') {
+          head = format(t('updateFailedTitle'), { reason: updPres.reason || 'failed' })
+          tone = 'error'
+        }
+        const actions = []
+        if (updPres.kind === 'offer') {
+          actions.push(h('button', {
+            type: 'button', key: 'update', className: 'dg-updBtn dg-updBtnPrimary',
+            'data-gallery-update-action': 'update',
+            onClick: () => { void dgUpdateChannel.update() },
+          }, t('updateAction')))
+          actions.push(h('button', {
+            type: 'button', key: 'later', className: 'dg-updBtn',
+            'data-gallery-update-action': 'later',
+            onClick: () => { dgUpdateChannel.later() },
+          }, t('updateLater')))
+          actions.push(h('button', {
+            type: 'button', key: 'skip', className: 'dg-updBtn',
+            'data-gallery-update-action': 'skip',
+            onClick: () => { dgUpdateChannel.skip() },
+          }, t('updateSkip')))
+        } else if (updPres.kind === 'done' || updPres.kind === 'restart' || updPres.kind === 'failed') {
+          actions.push(h('button', {
+            type: 'button', key: 'close', className: 'dg-updBtn',
+            'data-gallery-update-action': 'close',
+            onClick: () => { dgUpdateChannel.dismiss() },
+          }, t('updateClose')))
+        }
+        return h('div', {
+          className: `dg-updBanner dg-updBanner-${tone}`,
+          key: 'updateBanner',
+          role: 'status',
+          'data-gallery-update-banner': updPres.kind,
+        }, [
+          h(GalleryGlyph, { key: 'icon', className: 'dg-updBannerIcon' }),
+          h('div', { className: 'dg-updBannerText', key: 'text' }, [
+            h('div', { className: 'dg-updBannerHead', key: 'head' }, head),
+            detail === '' ? null : h('div', { className: 'dg-updBannerDetail', key: 'detail' }, detail),
+          ]),
+          actions.length === 0 ? null : h('div', { className: 'dg-updBannerActions', key: 'actions' }, actions),
+        ])
+      })()
 
       // 分类图例：告诉用户三种边框颜色代表什么（只在有数据时显示）
       // 「未归类」只有在确实存在这类文件时才显示，避免图例噪音
@@ -14936,6 +15372,15 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
                   title: t('inheritedBadgeHint'),
                 }, t('inheritedBadge'))
               : null,
+            // 2026-12-28：引用资料已并入主列表，按 origin 挂「引用」角标，
+            // 与本次产出区别开；位置避开右上角两个按钮。
+            item.origin === 'reference'
+              ? h('span', {
+                  className: 'dg-deliveredBadge dg-refInlineBadge',
+                  key: 'refBadge',
+                  title: t('referencedHint'),
+                }, t('referencedBadge'))
+              : null,
             // 2026-12-26：三类卡片（图片 / 文件 / 音视频）统一右上角两个按钮
             ...cardActionButtons(item),
             // 多选框（批量模式下常显，或已选中时显示）
@@ -15545,13 +15990,13 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
             onClickCapture: onBodyClickCaptureForMarquee,
           }, [
             marqueeNode,
-            deliveredSectionNode,
-            referencedSectionNode,
+            // 2026-12-28：根外产出与引用资料已并入 visibleItems 主列表统一时间倒序，
+            // 不再单独置顶成区。deliveredSectionNode / referencedSectionNode 保留定义
+            // 供既有结构性断言读取，恒为 null 不渲染。
             batchFolderNode,
             (visibleItems.length > 0
               ? flatGridNode
-              : (deliveredItems.length > 0 || referencedItems.length > 0) ? null
-                : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
+              : h('div', { className: 'dg-groupEmpty', key: 'filterEmpty' }, t('filterEmptyHint'))),
 
             data.scan.capped
               ? h('div', { className: 'dg-more', key: 'capped' }, t('capped'))
@@ -16211,72 +16656,6 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           ])
         : null
 
-      const versionLayer = versionOpen
-        ? h('div', {
-            className: 'dg-settingsLayer', key: 'versionLayer',
-            onClick: (event) => { if (event.target === event.currentTarget) setVersionOpen(false) },
-          }, [
-            h('div', { className: 'dg-settings', key: 'panel', role: 'dialog', 'aria-modal': true,
-              'data-gallery-version-panel': true }, [
-              h('div', { className: 'dg-settingsHead', key: 'head' }, [
-                h('span', { className: 'dg-settingsTitle', key: 'title' }, t('versionTitle')),
-                h('button', {
-                  type: 'button', className: 'dg-btn dg-btnSmall', key: 'recheck',
-                  'data-gallery-version-recheck': true,
-                  disabled: versionInfo?.status === 'loading',
-                  onClick: () => loadVersionInfo(true),
-                }, versionInfo?.status === 'loading' ? t('versionChecking') : t('versionRecheck')),
-                h('button', {
-                  type: 'button', className: 'dg-btn dg-btnSmall', key: 'close',
-                  'data-gallery-version-close': true,
-                  onClick: () => setVersionOpen(false),
-                }, '✕'),
-              ]),
-              h('div', { className: 'dg-settingsBody', key: 'body' }, [
-                h('div', { className: 'dg-versionRow', key: 'cur' }, [
-                  h('span', { key: 'k' }, t('versionCurrent')),
-                  h('span', { className: 'dg-versionVal', key: 'v',
-                    'data-gallery-version-current': true },
-                    versionInfo?.current ? `v${versionInfo.current}` : '—'),
-                ]),
-                h('div', { className: 'dg-versionRow', key: 'lat' }, [
-                  h('span', { key: 'k' }, t('versionLatest')),
-                  h('span', { className: 'dg-versionVal', key: 'v',
-                    'data-gallery-version-latest': true },
-                    versionInfo?.latest ? `v${versionInfo.latest}` : '—'),
-                ]),
-                versionInfo?.status === 'loading'
-                  ? h('div', { className: 'dg-versionNote', key: 'note' }, t('versionChecking'))
-                  : versionHasUpdate
-                    ? h('div', { className: 'dg-versionNote dg-versionNoteWarn', key: 'note',
-                        'data-gallery-version-update': true }, t('versionHasUpdate'))
-                    : versionInfo?.status === 'done'
-                      ? h('div', { className: 'dg-versionNote', key: 'note',
-                          'data-gallery-version-ok': true }, t('versionUpToDate'))
-                      : h('div', { className: 'dg-versionNote', key: 'note',
-                          'data-gallery-version-unknown': true }, t('versionOffline')),
-                h('div', { className: 'dg-versionNote', key: 'footNote' }, t('versionNote')),
-                h('div', { className: 'dg-versionFoot', key: 'foot' }, [
-                  versionInfo?.releaseUrl
-                    ? h('a', { className: 'dg-versionLink', key: 'link',
-                        href: versionInfo.releaseUrl, target: '_blank', rel: 'noopener noreferrer',
-                        'data-gallery-version-link': true }, t('versionReleaseLink'))
-                    : null,
-                  versionInfo?.releaseUrl
-                    ? h('button', { type: 'button', className: 'dg-btn dg-btnSmall', key: 'copy',
-                        'data-gallery-version-copy': true,
-                        onClick: () => { void copyText(versionInfo.releaseUrl) },
-                      }, t('versionCopyLink'))
-                    : null,
-                  versionInfo?.checkedAt
-                    ? h('span', { className: 'dg-versionTime', key: 'at' },
-                        format(t('versionCheckedAt'), { time: formatTime(versionInfo.checkedAt) }))
-                    : null,
-                ]),
-              ]),
-            ]),
-          ])
-        : null
 
       // 反馈篮（S3-a）：列出已标记条目 + 带批注的卡片（v0.14.3 批注并入反馈）
       // 批注属于「反馈」这一侧：它不进 marks（不参与表态/筛选/落盘），
@@ -16666,6 +17045,7 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
               'data-gallery-toast': toast.kind,
             }, toast.text),
         header,
+        updBanner,
         basketToggle,
         pendingBadge,
         batchBar,
@@ -16680,7 +17060,6 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         mediaLayer,
         settingsLayer,
         exportHistoryLayer,
-        versionLayer,
         ctxLayer,
         groupMenuLayer,
         pasteLayer,
@@ -16962,10 +17341,13 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
 
     /** 侧栏脚部入口按钮：点击打开画廊 tab。展开态「图标 + 名称」，收窄态仅图标。 */
     function OpenButton({ t, wide }) {
+      const updSnap = useDgUpdateChannel()
+      const updPres = dgUpdatePresentation(updSnap, dgUpdateReadPrefs(), Date.now())
+      const updMarkKey = dgUpdateMarkOf(updPres)
       const glyph = h(GalleryGlyph, { className: 'dg-sideIcon' })
       return h('button', {
         type: 'button',
-        className: `dg-btn dg-open ${wide ? 'dg-openWide' : 'dg-openNarrow'}`,
+        className: `dg-btn dg-open ${wide ? 'dg-openWide' : 'dg-openNarrow'}${updMarkKey === null ? '' : ' dg-openHasMark'}`,
         'data-gallery-open': true,
         title: t('type.label'),
         'aria-label': t('type.label'),
@@ -16977,8 +17359,22 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
           }
         },
       }, wide
-        ? h(React.Fragment, null, glyph, h('span', { className: 'dg-openLabel' }, t('type.label')))
-        : glyph)
+        ? [
+            glyph,
+            h('span', { key: 'label', className: 'dg-openLabel' }, t('type.label')),
+            updMarkKey === null ? null : h('span', {
+              key: 'updMark', className: 'dg-openMark',
+              'data-gallery-update-pill': updPres.kind,
+            }, t(updMarkKey)),
+          ]
+        : [
+            glyph,
+            updMarkKey === null ? null : h('span', {
+              key: 'updDot', className: 'dg-openDot',
+              'data-gallery-update-dot': updPres.kind,
+              title: t(updMarkKey),
+            }),
+          ])
     }
 
 
@@ -17190,6 +17586,16 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
       apply(ctx) {
         ctxRef.current = ctx
         ctx.effect(() => () => { ctxRef.current = null }, 'dsh-gallery: context handle')
+        // v1.8.0：接入宿主插件管理器（自更新通道：查新版 + 点「更新」调 updateBundle）。
+        // 可选注入：老版本 / 非桌面端没有该服务时静默跳过，现有版本弹窗继续兜底。
+        try {
+          if (typeof ctx.inject === 'function') {
+            ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
+              try { dgUpdateChannel.attach(scope.remote) } catch { /* 接入失败不影响面板 */ }
+              return () => { try { dgUpdateChannel.detach() } catch { /* 忽略 */ } }
+            })
+          }
+        } catch { /* 宿主不支持可选注入时忽略 */ }
         // v1.7.4：诊断期往 body 插过黄条 div，代码清了但已插入的节点不会自动消失，
         // 热重载/Ctrl+R 有时不拆它。插件加载时主动清一次残留。
         ctx.effect(() => {

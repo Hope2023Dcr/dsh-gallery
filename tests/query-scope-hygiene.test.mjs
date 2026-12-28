@@ -32,7 +32,7 @@ test('Q2 两处同目录放宽必须共用同一把尺子', () => {
   assert.match(src, /sessionStartMs = Number\(scopeInfo\.sessionStartMs\) \|\| 0/)
   assert.match(src, /globalCurrentStartMs = Number\(current\.sessionStartMs\) \|\| 0/)
   // 2026-11-16 第一档：第二阶段的 stat 挪进并发回调，出局写成 return null（等价于原 continue）
-  assert.match(src, /if \(c\.looseDirHit && !isFreshSince\(stat, sessionStartMs\)\) return null/)
+  assert.match(src, /if \(c\.looseDirHit && !isFreshSince\(stat, freshBase\)\) return null/)
   assert.match(src, /isFreshSince\(\{ mtimeMs: item\.mtime, birthtimeMs: item\.birthtimeMs \}, globalCurrentStartMs\)/,
     '全局组必须连文件创建时间一起判，否则与当前对话视图差一张')
   assert.match(src, /birthtimeMs: stat\.birthtimeMs/)
@@ -95,7 +95,9 @@ test('Q4 本机集成：只查了三张图的新对话不该被塞进几百张�
   for (const grp of (g.groups ?? [])) {
     for (const f of (grp.files ?? [])) covered.add(f.relPath)
   }
-  assert.equal(covered.size, g.total + Number(g.deliveredTotal ?? 0),
-    '重新归属只搬文件，不能丢文件（交付同样在组里）')
+  // 2026-12-28 口径统一：引用资料也并入全局分组，覆盖集可比
+  // 「根内 total + 交付 deliveredTotal」多出引用条数；核心契约仍是「只搬文件、不能丢」。
+  assert.ok(covered.size >= g.total + Number(g.deliveredTotal ?? 0),
+    '重新归属只搬文件，不能丢文件（交付与引用同样在组里）')
   assert.equal(g.scopeInfo.globalCurrentStartMs, scope.sessionStartMs)
 })

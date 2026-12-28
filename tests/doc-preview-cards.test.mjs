@@ -70,13 +70,17 @@ test('D1 临时后缀不进本次产出，正常文件照收', async () => {
       settingsFile: f.settingsFile,
       sessionsDir: f.sessGroup,
     }
-    const res = await scanGallery(cfg, 'file', 'session', 'session-doc', 1)
-    const names = (res.delivered ?? []).map((d) => d.name)
-    assert.ok(!names.includes('18cf6cb5-ad27-419f-b98a-9d56c53a914f.tmp'), '.tmp 是写文件中转页，不能算产出')
-    assert.ok(names.includes('出图.png'), '正常产出不能被误伤')
-    assert.ok(names.includes('平面图.dwg'), '图纸要留在产出里')
-    assert.ok(names.includes('方案.pdf'), 'PDF 也要留在产出里')
-    assert.equal(names.length, 3)
+    // 2026-12-28：根外产出并入主列表，按画廊类型分账（不再原样下发混合类型）
+    const fileView = await scanGallery(cfg, 'file', 'session', 'session-doc', 1)
+    const fnames = (fileView.items ?? []).map((d) => d.name)
+    assert.ok(!fnames.includes('18cf6cb5-ad27-419f-b98a-9d56c53a914f.tmp'), '.tmp 是写文件中转页，不能算产出')
+    assert.ok(fnames.includes('平面图.dwg'), '图纸要留在文件视图里')
+    assert.ok(fnames.includes('方案.pdf'), 'PDF 也要留在文件视图里')
+    assert.equal(fnames.length, 2)
+    const imgView = await scanGallery(cfg, 'image', 'session', 'session-doc', 1)
+    const inames = (imgView.items ?? []).map((d) => d.name)
+    assert.ok(inames.includes('出图.png'), '正常图片产出不能被误伤')
+    assert.equal(inames.includes('18cf6cb5-ad27-419f-b98a-9d56c53a914f.tmp'), false)
   } finally {
     fs.rmSync(f.base, { recursive: true, force: true })
   }
@@ -172,28 +176,32 @@ function sliceFrom(marker, size = 1100) {
 
 test('D7 滚轮以光标为不动点缩放', () => {
   assert.ok(CLIENT.includes('DRAWING_MAX_ZOOM'), '图纸要独立于图片查看器的缩放上限')
-  assert.ok(CLIENT.includes("node.addEventListener('wheel', onWheel, { passive: false })"),
-    'passive:false 才能 preventDefault，否则滚轮穿透去滚资产网格')
+  assert.ok(CLIENT.includes("layer.addEventListener('wheel', onWheel, { passive: false, capture: true })"),
+    '滚轮挂浮层根节点 + capture + passive:false，浮层任何位置都能缩放且不穿透')
   assert.ok(CLIENT.includes('event.preventDefault()'), '拦下默认滚动')
   assert.ok(CLIENT.includes('zoomDrawingTo(cur * factor, event.clientX - rect.left, event.clientY - rect.top)'),
     '传光标在容器内的位置，滚动量由 zoomDrawingTo 内部并进去')
-  assert.ok(CLIENT.includes('const factor = event.deltaY > 0 ? 1 / 1.18 : 1.18'))
+  assert.ok(CLIENT.includes('const factor = delta > 0 ? 1 / 1.18 : 1.18'), 'delta 兼容触控板横滚')
 
-  const zoomTo = sliceFrom('const zoomDrawingTo')
+  const zoomTo = sliceFrom('const zoomDrawingTo', 3200)
   assert.ok(zoomTo.includes('ux: (node.scrollLeft + ax) / cur'), '按当前倍率反推内容坐标，锚点才不会偏')
   assert.ok(zoomTo.includes('Math.min(DRAWING_MAX_ZOOM, Math.max(1, target))'), '下限 1 倍，上限封顶')
   assert.ok(zoomTo.includes('setDrawingZoom(zoom)'), '倍率要推给 React，否则画面不动')
   assert.ok(!/setDrawingZoom\(\s*\(/.test(zoomTo), '别在 setState updater 里碰 DOM，严格模式会跑两遍')
 })
 
-test('D8 放大后可拖动平移（拖的是滚动条），双击复位', () => {
-  assert.ok(CLIENT.includes('const onDrawingPointerDown = (event) =>'))
+test('D8 放大后可拖动平移（transform + window 指针监听），双击复位', () => {
+  // 2026-12-04：平移不再靠 scrollLeft（溢出量算不出就「抓手变了、图不动」），
+  // 改原生 capture 挂浮层根节点、move/up 挂 window、直接给舞台写 translate3d。
+  assert.ok(CLIENT.includes('layer.addEventListener(\'pointerdown\', onDown, true)'),
+    '原生 capture 挂浮层根节点')
   assert.ok(CLIENT.includes('if (drawingZoomRef.current <= 1) return'),
     '100% 时不接管指针，否则点一下就被当成拖动')
-  assert.ok(CLIENT.includes('setPointerCapture(event.pointerId)'), '拖出容器也要跟手')
-  assert.ok(CLIENT.includes('node.scrollLeft = drag.sx - (event.clientX - drag.x)'),
-    '放大靠布局尺寸，所以平移就是拖滚动')
-  assert.ok(CLIENT.includes('const onDrawingPointerMove = (event) =>'))
+  assert.ok(CLIENT.includes("window.addEventListener('pointermove', move, true)"), 'move 挂 window 跟手')
+  assert.ok(CLIENT.includes("window.addEventListener('pointerup', up, true)"), 'up 挂 window 收尾')
+  assert.ok(CLIENT.includes('applyDrawingPan(next)'), '拖动时直接写 translate3d，不进 state')
+  assert.ok(CLIENT.includes("'translate3d(' + Math.round(pan.x) + 'px,' + Math.round(pan.y) + 'px,0)'"),
+    '平移靠 transform，与滚动 / 溢出脱钩')
   assert.ok(CLIENT.includes('const onDrawingDoubleClick = (event) =>'))
   assert.ok(CLIENT.includes('if (drawingZoomRef.current > 1) { resetDrawingView(); return }'),
     '双击在放大态回 100%')
@@ -216,7 +224,7 @@ test('D9 缩放控件与状态隔离', () => {
 })
 
 test('D10 多页 PDF 在 100% 时把滚轮让给浏览器翻页', () => {
-  assert.ok(CLIENT.includes("const multiPage = drawingPreview.mode === 'pdf' && (drawingPreview.urls || []).length > 1"))
+  assert.ok(CLIENT.includes("const multiPage = preview.mode === 'pdf' && (preview.urls || []).length > 1"))
   assert.ok(CLIENT.includes('if (multiPage && cur === 1) return'), '还没放大时滚轮用来翻页更顺手')
   // 单图按倍率撑高，PDF 页面栈高度交给内容，否则每页会被按比例拉高、和自身宽高比打架
   assert.ok(CLIENT.includes("? { height: 'auto' }"))
@@ -229,7 +237,7 @@ test('D10 多页 PDF 在 100% 时把滚轮让给浏览器翻页', () => {
  * 比只用字符串断言强一层：公式真被改坏（少减一次 scroll、ratio 写反），
  * 这里的数值断言会直接红，而不是等老板滚轮一试才发现图往边上跑。
  */
-function loadZoomDrawingTo() {
+function loadZoomDrawingTo(mode = 'pdf') {
   const at = CLIENT.indexOf('const zoomDrawingTo = React.useCallback(')
   assert.ok(at >= 0, '找不到 zoomDrawingTo')
   const tail = CLIENT.slice(at)
@@ -239,16 +247,30 @@ function loadZoomDrawingTo() {
   const fakeReact = { useCallback: (fn) => fn }
   const zoomRef = { current: 1 }
   const anchorRef = { current: null }
-  const body = { scrollLeft: 0, scrollTop: 0 }
+  const panRef = { current: { x: 0, y: 0 } }
+  const baseRef = { current: null }
+  const body = {
+    scrollLeft: 0, scrollTop: 0, clientWidth: 800, clientHeight: 600,
+    querySelector: () => null,
+  }
+  const clamp = (pan, max) => ({
+    x: Math.min(max.x, Math.max(-max.x, pan.x)),
+    y: Math.min(max.y, Math.max(-max.y, pan.y)),
+  })
+  const setPan = (next) => { panRef.current = next }
   const fn = new Function(
-    'React', 'DRAWING_MAX_ZOOM', 'drawingZoomRef', 'drawingAnchorRef', 'drawingBodyRef', 'setDrawingZoom',
+    'React', 'DRAWING_MAX_ZOOM', 'drawingZoomRef', 'drawingAnchorRef', 'drawingBodyRef',
+    'drawingBaseRef', 'drawingPreviewRef', 'drawingPanRef', 'clampDrawingPan', 'setDrawingPan', 'setDrawingZoom',
     `${block}; return zoomDrawingTo;`,
-  )(fakeReact, 20, zoomRef, anchorRef, { current: body }, () => {})
+  )(fakeReact, 20, zoomRef, anchorRef, { current: body }, baseRef,
+    { current: { mode } }, panRef, clamp, setPan, () => {})
   return {
     zoomDrawingTo: fn,
     body,
+    baseRef,
+    panRef,
     zoom: () => zoomRef.current,
-    /** 复刻 useLayoutEffect：尺寸更新后按锚点校正滚动 */
+    /** 复刻 useLayoutEffect：尺寸更新后按锚点校正滚动（PDF / 图片分支） */
     flush() {
       const a = anchorRef.current
       if (a === null) return
@@ -288,6 +310,21 @@ test('D11 缩放不变量：光标下的内容点在缩放前后停在同一位�
   assert.equal(f.zoom(), 1)
   f.zoomDrawingTo(999, 0, 0)
   assert.equal(f.zoom(), 20)
+  // 2026-12-04 图纸（svg）改走 transform 平移：光标下的内容点同样不能漂
+  const s = loadZoomDrawingTo('svg')
+  s.baseRef.current = { w: 1000, h: 800 }
+  const vw = 800, vh = 600, ax = 300, ay = 200
+  const svgUx = (ax - (vw - 1000) / 2) / 1000
+  const svgUy = (ay - (vh - 800) / 2) / 800
+  for (const target of [1.18, 2, 5, 12]) {
+    s.zoomDrawingTo(target, ax, ay)
+    const z = s.zoom()
+    const cw = 1000 * z, ch = 800 * z
+    const screenX = (vw - cw) / 2 + s.panRef.current.x + svgUx * cw
+    const screenY = (vh - ch) / 2 + s.panRef.current.y + svgUy * ch
+    assert.ok(Math.abs(screenX - ax) < 1e-6, `图纸 ${target} 倍时横向漂了 ${(screenX - ax).toFixed(3)}px`)
+    assert.ok(Math.abs(screenY - ay) < 1e-6, `图纸 ${target} 倍时纵向漂了 ${(screenY - ay).toFixed(3)}px`)
+  }
 })
 
 test('D12 放大靠布局尺寸，不靠 CSS transform', () => {
@@ -300,8 +337,13 @@ test('D12 放大靠布局尺寸，不靠 CSS transform', () => {
   assert.ok(CLIENT.includes(": { height: (drawingZoom * 100) + '%' }"), '单图高度同步撑开')
   assert.ok(!/scale\(\$\{drawingZoom/.test(CLIENT), '不能再用 transform: scale 拉伸')
   assert.ok(!CLIENT.includes('translate(${drawingView'), '旧的 transform 平移实现应彻底移除')
-  assert.ok(CLIENT.includes("alignItems: drawingZoom > 1 ? 'flex-start' : 'center'"),
-    '放大后从左上起排，否则 flex 居中会让左/上边缘滚不到')
+  // 2026-12-04：图纸放大改用 fit 尺寸 × 倍率给 px、舞台 transform 平移；
+  // 不再靠 flex-start 或百分比高度（百分比在宿主里解析不出来）。
+  assert.ok(CLIENT.includes("width: Math.round(drawingBaseRef.current.w * drawingZoom) + 'px'"),
+    '图纸宽度按 fit 尺寸 × 倍率给 px')
+  assert.ok(CLIENT.includes("height: Math.round(drawingBaseRef.current.h * drawingZoom) + 'px'"),
+    '图纸高度按 fit 尺寸 × 倍率给 px')
+  assert.ok(CLIENT.includes("width: 'auto', height: 'auto'"), '图纸放大时舞台不再按百分比胀大')
   assert.ok(CLIENT.includes('React.useLayoutEffect'), '滚动校正要在布局阶段做，否则会闪一帧')
   // 上限要够：A0 图纸适应窗口后是 1:35，八倍根本看不清标注
   assert.ok(/DRAWING_MAX_ZOOM = (\d+)/.test(CLIENT))
@@ -315,5 +357,5 @@ test('D12 放大靠布局尺寸，不靠 CSS transform', () => {
   // v1.7.11：Office 取景链路已整体撤掉，缓存名回到「指纹 + 倍率标记」两段式。
   assert.ok(/PDF_SCALE_TAG \+ '\.json'/.test(PREVIEW_JS),
     '缓存文件名要真的用上这个标记')
-  assert.ok(PREVIEW_JS.includes('const suffix = office ?'), '取景档位也要进缓存名，避免 fit / full 串图')
+  assert.ok(!PREVIEW_JS.includes('const suffix = office ?'), 'v1.7.11 Office 取景已撤，缓存名回到「指纹 + 倍率标记」两段式')
 })

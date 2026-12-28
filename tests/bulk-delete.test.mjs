@@ -51,7 +51,8 @@ test('Host 批量删除：单个失败不影响其余，最后如实回报', () 
 test('前端 doDelete 一次把全部选中交给 Host', () => {
   assert.ok(clientJs.includes("callHost('delete', { paths: rels, confirm: true })"), 'doDelete 仍只传单条')
   assert.ok(clientJs.includes('const items = Array.isArray(target.items) ? target.items : []'), 'deleteTarget 未按清单取')
-  assert.ok(clientJs.includes("showPasteNotice('fail', format(t('ctxDeletePartial')"), '部分失败没有提示')
+  assert.ok(clientJs.includes("showPasteNotice(failed > 0 ? 'fail' : 'ok', parts.join('；'), undoActions)"), '部分失败没有提示')
+  assert.ok(clientJs.includes("format(t('ctxDeletePartial')"), '部分失败仍要点出失败条数')
 })
 
 test('批量条有「删除所选」，右键选中多张时删整批', () => {

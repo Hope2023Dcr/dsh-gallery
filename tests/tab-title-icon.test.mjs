@@ -47,7 +47,22 @@ function loadFn(marker, deps = {}) {
 const GalleryGlyph = loadFn('function GalleryGlyph({ className }) {')
 const withGlyph = { GalleryGlyph }
 const GalleryTitle = loadFn('function GalleryTitle({ t }) {', withGlyph)
-const OpenButton = loadFn('function OpenButton({ t, wide }) {', withGlyph)
+// v1.8.0：OpenButton 接入了自更新通道 hook 与展示推导函数，测试里给未更新态 stub
+const openButtonStubs = {
+  ...withGlyph,
+  useDgUpdateChannel: () => ({ offer: null, phase: null }),
+  dgUpdatePresentation: () => null,
+  dgUpdateReadPrefs: () => ({ skipped: '', snoozedVersion: '', snoozedUntil: 0 }),
+  dgUpdateMarkOf: () => null,
+}
+const OpenButton = loadFn('function OpenButton({ t, wide }) {', openButtonStubs)
+// 带更新提示的变体：侧栏入口应多一枚「更新」标签
+const OpenButtonWithMark = loadFn('function OpenButton({ t, wide }) {', {
+  ...openButtonStubs,
+  useDgUpdateChannel: () => ({ offer: { version: '9.9.9', installed: '1.0.0' }, phase: null }),
+  dgUpdatePresentation: () => ({ kind: 'offer', version: '9.9.9', from: '1.0.0' }),
+  dgUpdateMarkOf: () => 'updateMarkOffer',
+})
 const ComposerButton = loadFn('function ComposerButton({ t }) {', withGlyph)
 const t = (k) => (k === 'type.label' ? '产出台' : k)
 
@@ -88,16 +103,21 @@ test('G3 OpenButton 展开态 = 图标 + 名称，收窄态 = 仅图标', () => 
   assert.equal(wide.type, 'button')
   assert.match(wide.props.className, /dg-openWide/, '展开态应带 dg-openWide')
   assert.equal(wide.props['aria-label'], '产出台')
-  const wChildren = wide.children[0] // Fragment
-  assert.equal(wChildren.type, 'FRAGMENT')
-  assert.equal(wChildren.children[0].type, 'svg', '展开态图标在前')
-  assert.equal(wChildren.children[1].props.className, 'dg-openLabel', '展开态名称在后')
-  assert.equal(wChildren.children[1].children[0], '产出台')
+  assert.equal(wide.children[0].type, 'svg', '展开态图标在前')
+  assert.equal(wide.children[1].props.className, 'dg-openLabel', '展开态名称在后')
+  assert.equal(wide.children[1].children[0], '产出台')
+  assert.equal(wide.children[2], null, '无新版时不渲染更新标签')
 
   const narrow = OpenButton({ t, wide: false })
   assert.match(narrow.props.className, /dg-openNarrow/, '收窄态应带 dg-openNarrow')
   assert.equal(narrow.children[0].type, 'svg', '收窄态仅图标')
-  assert.notEqual(narrow.children[0].type, 'FRAGMENT', '收窄态不得含文字 Fragment')
+  assert.equal(narrow.children[1], null, '无新版时收窄态无小红点')
+
+  // v1.8.0：有新版本时侧栏入口挂「更新」标签
+  const withMark = OpenButtonWithMark({ t, wide: true })
+  const pill = withMark.children[2]
+  assert.ok(pill && pill.props['data-gallery-update-pill'] === 'offer', '有新版本时应挂更新标签')
+  assert.equal(pill.children[0], 'updateMarkOffer')
 })
 
 test('G4 ComposerButton = 仅图标（无 ▦ 字符占位）', () => {
@@ -110,7 +130,7 @@ test('G4 ComposerButton = 仅图标（无 ▦ 字符占位）', () => {
 
 test('G5 三处入口共用同一个 GalleryGlyph 定义，且 tab 间距收紧、名称不裁切', () => {
   assert.equal((src.match(/function GalleryGlyph/g) || []).length, 1, 'GalleryGlyph 只定义一次')
-  assert.equal((src.match(/h\(GalleryGlyph/g) || []).length, 3, '恰好被三处复用')
+  assert.equal((src.match(/h\(GalleryGlyph/g) || []).length, 4, '恰好被四处复用（tab 标题 / 侧栏入口 / 输入框入口 / 更新提示条）')
   // CSS 覆盖 tab / 侧栏 / 紧凑三种容器
   assert.match(src, /\.dg-tabTitleIcon\s*\{[^}]*width:\s*16px/, 'tab 图标 CSS')
   assert.match(src, /\.dg-openWide[^{]*\{[^}]*inline-flex/, '展开态并排布局 CSS')

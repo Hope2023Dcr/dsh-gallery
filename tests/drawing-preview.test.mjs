@@ -39,9 +39,11 @@ test('P3 文件不存在时返回 missing，不抛异常', async () => {
 test('P4 宿主 preview 只能读 root 内 / 交付白名单里的路径', () => {
   const start = HTTP.indexOf("if (op === 'preview') {")
   assert.ok(start > 0, 'preview op 必须存在')
-  const block = HTTP.slice(start, start + 1400)
-  assert.ok(block.includes('resolveDeliveryAbsolute'), '产出根外必须走交付绝对路径白名单')
-  assert.ok(block.includes('resolveReadable'), 'root 内必须走常规可读校验')
+  const block = HTTP.slice(start, start + 3000)
+  // v1.7.1：resolveAssetPath 统一解析「相对根 / @@delivery@@ / 裸绝对路径」，
+  // 根外必须过交付白名单，解析不到返回 not-readable。
+  assert.ok(block.includes('resolveAssetPath(previewPath, resolved, resolved.maxMediaBytes)'),
+    '产出根外必须走统一路径 / 交付白名单解析')
   assert.ok(block.includes('not-readable'), '解析不到必须拒绝')
   assert.ok(block.includes('renderPreview'), '必须调用预览生成器')
 })

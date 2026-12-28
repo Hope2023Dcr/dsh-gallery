@@ -167,13 +167,13 @@ test('B8 一开始就有卡：刚发起的命令给宽限期，空目录也能�
   assert.match(CLIENT, /batchFolderPending/, '图片还没落盘时卡片要说明「等待图片写入」')
 })
 
-test('B8 全局当前对话组：引用资料不计入素材数（v1.7.21）', () => {
-  // 当前对话的「引用资料」在 session 视图单列、不算产出；
-  // 全局扫虚拟根 / 补交付项时也必须排除，否则组头素材数比当前对话多。
+test('B8 全局当前对话组：引用资料并入分组，与当前对话口径一致（2026-12-28）', () => {
+  // 2026-12-28 口径统一：当前对话视图已把引用资料并入主列表并计入素材数，
+  // 全局当前对话组也要补进引用（带 origin='reference' 挂引用角标），两边张数对齐。
   assert.match(SCAN, /let globalCurrentReferenced = \[\]/)
   assert.match(SCAN, /globalCurrentReferenced = Array\.isArray\(current\.referencedDeliveries\)/)
-  assert.match(SCAN, /\.\.\.delivered, \.\.\.referenced, \.\.\.globalCurrentDeliveries, \.\.\.globalCurrentReferenced\]/, '引用资料进交付排除集')
-  assert.match(SCAN, /referencedAbsSet\.has\(path\.resolve\(dAbs\)\.toLowerCase\(\)\)/, '补交付项时也排除引用资料')
+  assert.match(SCAN, /for \(const d of \[\.\.\.globalCurrentDeliveries, \.\.\.globalCurrentReferenced\]\)/, '引用资料与根外产出一起补进全局组')
+  assert.match(SCAN, /d\.origin === 'reference' \? \{ origin: 'reference' \} : \{\}/, '引用项带来源标记供卡片挂角标')
 })
 
 test('B7 前端：目录卡渲染 + 打开按钮 + 不逐张进列表', () => {

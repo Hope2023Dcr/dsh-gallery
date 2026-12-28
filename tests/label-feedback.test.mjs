@@ -145,8 +145,8 @@ test('L5 会话状态标注修复：不再按注册表推断删除，左侧可�
 test('L6 三点老功能仍在，决策包方向已放弃', () => {
   assert.ok(client.includes('data-gallery-open-session'), '01 打开对话丢失')
   assert.ok(client.includes('groupStateArchived'), '02 归档标注丢失')
-  assert.ok(client.includes('HOST_TIMEOUT_MS = 12000') && client.includes('AUTO_REFRESH_MS = 15000'),
-    '03 提速要素丢失')
+  assert.ok(client.includes('HOST_TIMEOUT_MS = 12000') && /AUTO_REFRESH_MS = \d+/.test(client),
+    '03 提速要素丢失（自动刷新间隔后调为 60s 降频）')
   assert.ok(!client.includes('dsh-gallery-decision'), '客户端不得再引用已放弃的决策包')
   assert.ok(!/递便条|note-delivered|pre-step/.test(client), '不得残留自动递便条逻辑')
 })

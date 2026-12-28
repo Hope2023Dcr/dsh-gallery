@@ -60,9 +60,12 @@ test('U7 交付项右键菜单放开复制文件/打开所在位置，继续屏�
   const block = CLIENT.slice(start, start + 800)
   assert.ok(CLIENT.includes("String(item?.relPath ?? '').startsWith('@@delivery@@') && item?.origin !== 'produced'"),
     '只有引用资料才走只读菜单；本次产出不能误伤')
-  for (const key of ['onHide', 'onDelete', 'onEditLabel', 'onResetLabel']) {
+  // v1.7.5：引用资料「删除」= 取消展示（走 doHide 带撤销），其余危险操作仍屏蔽
+  for (const key of ['onHide', 'onEditLabel', 'onResetLabel']) {
     assert.ok(block.includes(key + ': undefined'), '应屏蔽 ' + key)
   }
+  assert.ok(block.includes('onDelete: () => {') && block.includes('void doHide('),
+    '删除应走取消展示、不删原文件')
   for (const key of ['onReveal', 'onCopyFile']) {
     assert.ok(!block.includes(key + ': undefined'), '不应屏蔽 ' + key)
   }
@@ -85,7 +88,8 @@ test('U8 尺寸占位符：无效宽高显示「尺寸未知」而非 (w) × (h)
 
 test('U5 宿主把交付数据只在当前对话视图下发', () => {
   assert.ok(SCAN.includes('extractPresentedDeliveries(logText, roots, DELIVERY_MEDIA_EXTS, sessionStartMs)'))
-  assert.ok(SCAN.includes('delivered: isSession ? delivered : []'))
+  // 2026-12-28：根外产出与引用并入 items 主列表，旧交付分区字段保留为空
+  assert.ok(SCAN.includes('delivered: [],'))
 })
 
 test('U6 媒体路由与 raw 操作都识别交付前缀', () => {
@@ -94,10 +98,13 @@ test('U6 媒体路由与 raw 操作都识别交付前缀', () => {
   assert.ok(HTTP.includes("rawPath.startsWith('@@delivery@@')"))
 })
 
-test('U9 后端把本次产出与引用资料分开下发', () => {
+test('U9 后端把根外产出与引用资料合并进主列表，引用保留 origin 与角标', () => {
   assert.ok(SCAN.includes('export async function collectSessionOutsideAssets'))
   assert.ok(SCAN.includes('presentedDeliveries: outsideAssets.produced'))
   assert.ok(SCAN.includes('referencedDeliveries: outsideAssets.references'))
   assert.ok(SCAN.includes("origin: meta.origin === 'reference' ? 'reference' : 'produced'"))
-  assert.ok(CLIENT.includes('referencedSectionNode,'))
+  // 2026-12-28：不再单独渲染两个置顶分区，引用项按 origin 在主列表挂角标
+  assert.equal(CLIENT.includes('referencedSectionNode,'), false)
+  assert.ok(CLIENT.includes("item.origin === 'reference'"))
+  assert.ok(CLIENT.includes('dg-refInlineBadge'))
 })

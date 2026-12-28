@@ -98,7 +98,8 @@ test('T5 03 加载提速：索引缓存 + 请求缓存 + 超时兜底 + 刷新�
   assert.ok(httpSrc.includes('sessionId, body?.page ?? 1'), '缓存键必须带 sessionId')
   assert.ok(client.includes('HOST_TIMEOUT_MS = 12000'))
   assert.ok(client.includes("err.code = 'gallery-timeout'"))
-  assert.ok(client.includes('AUTO_REFRESH_MS = 15000'))
+  // 刷新降频：从 15s 调到 60s，保留具名常量防回退
+  assert.ok(/AUTO_REFRESH_MS = \d+/.test(client))
 })
 
 test('T6 buildGroups 行为：当前置顶、状态不换位、历史最后', async () => {

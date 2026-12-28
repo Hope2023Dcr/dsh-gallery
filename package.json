@@ -1,6 +1,6 @@
 {
   "name": "dsh-gallery",
-  "version": "1.7.5",
+  "version": "1.7.6",
   "type": "module",
   "description": "产出台：在 DSH 右侧栏实时查看 Agent 产出——图片、文件、音视频写盘即见，「本批产出」置顶；支持框选批注、截帧裁剪、前后对比、ComfyUI 遮罩导出与三个只读助手工具，全程本地、不自动发送。Output gallery for DeepSeek Harness: a live sidebar for agent outputs (images, files, audio, video) with the latest batch pinned, region annotations, frame capture, crop, before/after compare, ComfyUI-ready masks, and read-only agent tools. Local-only; never sends automatically.",
   "repository": {

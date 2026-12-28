@@ -426,6 +426,9 @@ function describeOutsideAsset(abs, meta = {}) {
   try { st = statSync(abs) } catch { return null }
   if (!st.isFile() || st.size <= 0) return null
   const presentedAt = Number(meta.presentedAt) || 0
+  // 2026-12-28：对话时刻（read_image / present / 命令写出发生在对话里的时刻）。
+  // 与文件 mtime 分开：老参考图按「这次对话什么时候读的」排，不沉到列表末尾。
+  const dialogAt = Number(meta.dialogAt) || 0
   if (meta.allowOld !== true && presentedAt === 0 && Number(meta.sessionStartMs) > 0 && st.mtimeMs < meta.sessionStartMs) return null
   const ext = path.extname(abs).toLowerCase()
   if (ext === '') return null
@@ -465,6 +468,8 @@ function describeOutsideAsset(abs, meta = {}) {
     width,
     height,
     presentedAt,
+    // 排序用对话时刻（>0 时优先），无对话时刻再退回文件 mtime
+    dialogAt,
     description: typeof meta.description === 'string' ? meta.description : '',
     deliveryAbs: abs,
     category: typeof meta.category === 'string' ? meta.category : 'intermediate',
@@ -489,6 +494,8 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
   for (const d of presentedDeliveries) {
     add(produced, d.absPath, {
       presentedAt: d.presentedAt || 0,
+      // present 时刻即对话里交付的时刻
+      dialogAt: d.presentedAt || 0,
       category: 'final',
       description: d.description || '',
       origin: 'produced',
@@ -524,11 +531,12 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
     try { args = JSON.parse(rec.data.arguments) } catch { continue }
     const strings = []
     collectArgStrings(args, strings)
+    const callAt = Number(rec?.time) || 0
     for (const text of strings) {
       for (const m of text.matchAll(RAW_OUT_RE)) {
         let abs
         try { abs = path.resolve(m[0]) } catch { continue }
-        add(produced, abs, { category: 'intermediate', origin: 'produced' })
+        add(produced, abs, { category: 'intermediate', origin: 'produced', dialogAt: callAt })
       }
       for (const m of text.matchAll(BARE_SVG_RE)) {
         const name = String(m[1] ?? '')
@@ -538,14 +546,18 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
   }
 
   for (const [abs, info] of extractAssetInfo(logText, sessionStartMs)) {
+    // info.lastMs = 最后一次工具调用（read_image / write / present / bash）的时刻，
+    // 即「对话读取 / 产出时刻」。引用资料用它排，老参考图不会沉底。
+    const dialogAt = info.lastMs || 0
     if (info.presented === true || info.written === true || info.bashMentioned === true) {
       add(produced, abs, {
         presentedAt: info.presented === true ? (info.lastMs || 0) : 0,
         category: info.presented === true ? 'final' : 'intermediate',
         origin: 'produced',
+        dialogAt,
       })
     } else if (info.viewed === true) {
-      add(references, abs, { category: 'input', origin: 'reference', allowOld: true })
+      add(references, abs, { category: 'input', origin: 'reference', allowOld: true, dialogAt })
     }
   }
 
@@ -625,8 +637,11 @@ export async function collectSessionOutsideAssets(logText, roots, sessionStartMs
     await walk(info.dir, 0)
   }
 
+  // 2026-12-28：按「对话时刻」倒序，无对话时刻再退回文件 mtime。
+  // 老参考图若是本对话刚读过的，dialogAt 最新就排前面，不再按文件生成时间沉底。
+  const sortAt = (x) => Number(x?.dialogAt) > 0 ? Number(x.dialogAt) : (Number(x?.mtime) || 0)
   const asList = (map) => [...map.values()]
-    .sort((a, b) => Math.max(b.presentedAt || 0, b.mtime) - Math.max(a.presentedAt || 0, a.mtime))
+    .sort((a, b) => sortAt(b) - sortAt(a))
     .slice(0, SESSION_OUTSIDE_MAX)
   return { produced: asList(produced), references: asList(references) }
 }
@@ -1987,23 +2002,9 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
   // 会话索引：建立「文件 → 所属对话 + 分类」的映射，供全局按对话分组用
   delivered = Array.isArray(scopeInfo.presentedDeliveries) ? scopeInfo.presentedDeliveries : []
   referenced = Array.isArray(scopeInfo.referencedDeliveries) ? scopeInfo.referencedDeliveries : []
-  // v1.7.26：「本次产出」区只显示最近一次有产出的对话。根外交付里，早于最新批次
-  // 起点的旧交付移出该区（它们仍在全局历史分组里可见）。latestBatchSinceMs>0 才过滤，
-  // 无 present 记录的历史会话保持原行为，避免回归。
-  const latestBatch = isSession ? (scopeInfo.latestDeliveryBatch ?? null) : null
-  const latestBatchSinceMs = Number(latestBatch?.sinceMs) || 0
-  const latestBatchAbsSet = new Set((Array.isArray(latestBatch?.paths) ? latestBatch.paths : [])
-    .map((p) => { try { return path.resolve(String(p)).toLowerCase() } catch { return '' } }))
-  if (isSession && latestBatchSinceMs > 0) {
-    const inBatch = (d) => {
-      const abs = String(d?.absPath ?? d?.deliveryAbs ?? '')
-      let low = ''
-      try { low = abs === '' ? '' : path.resolve(abs).toLowerCase() } catch { low = '' }
-      // 时间门槛为主；路径集合兜底（子会话 present 可能只留下路径）
-      return Number(d?.presentedAt) >= latestBatchSinceMs || (low !== '' && latestBatchAbsSet.has(low))
-    }
-    delivered = delivered.filter(inBatch)
-  }
+  // 2026-12-28：撤掉「本批产出」置顶区的批次截断与根内提升 ——
+  // 根外产出 / 引用资料全部并入主列表，统一按对话时刻倒序，不再按批次切分。
+  // extractLatestDeliveryBatch 纯函数与测试保留，仅供诊断，不参与列表过滤。
 
   const sessionsDir = typeof config?.sessionsDir === 'string' && config.sessionsDir !== ''
     ? path.resolve(config.sessionsDir)
@@ -2741,45 +2742,35 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     }
   }
 
-  // v1.7.26：「本次产出」区只显示最近一次有产出的对话。
-  // 最新批次 present 里、落在产出根内的文件过去沉在主列表（老板：新图"跑到后面"）。
-  // 这里把它们从 matches 提升成 delivered 卡片，和根外交付统一置顶；主列表同步移除，
-  // 避免同一张图出现两遍。判定只认日志精确点名的路径，不靠 mtime 猜。
-  if (isSession && latestBatchSinceMs > 0 && latestBatchAbsSet.size > 0) {
-    const promoted = []
-    const kept = []
-    for (const item of matches) {
-      const abs = item.absPath !== undefined
-        ? String(item.absPath)
-        : path.join(item.rootDir, ...item.relPath.split('/'))
-      let low = ''
-      try { low = path.resolve(abs).toLowerCase() } catch { low = '' }
-      if (low !== '' && latestBatchAbsSet.has(low) && !delivered.some((d) => String(d?.absPath ?? '').toLowerCase() === low)) {
-        // 只提升确实是本会话产出的（日志批次路径已足够精确，这里再要 relPath 稳定键）。
-        // relPath 换成交付前缀，读图 / 隐藏 / 反馈都走 absPath，不会拼错根路径。
-        promoted.push({
-          ...item,
-          absPath: abs,
-          relPath: '@@delivery@@' + encodeURIComponent(abs),
-          deliveryAbs: abs,
-          presentedAt: Number(item.mtime) || latestBatchSinceMs,
-        })
-      } else {
-        kept.push(item)
-      }
-    }
-    if (promoted.length > 0) {
-      promoted.sort((a, b) => (b.presentedAt || b.mtime) - (a.presentedAt || a.mtime))
-      delivered = [...promoted, ...delivered]
-      matches.length = 0
-      for (const it of kept) matches.push(it)
-    }
-  }
-
-  // 2026-12-26：本批产出（含根内提升项，relPath 已换成 @@delivery@@）应用手动标签
+  // 2026-12-26：本批产出应用手动标签（合并进主列表前先算好 category）
   delivered = delivered.map(applyManualToDelivery)
 
-  matches.sort((a, b) => b.mtime - a.mtime)
+  // 2026-12-28：根外产出与引用资料并入主列表，统一一条时间倒序。
+  // 排序键 = 对话时刻（dialogAt，根外 read_image / present / 命令写出的时刻）优先，
+  // 无则回退文件生成时间 mtime（根内产出照旧）。老参考图按「这次对话什么时候读的」
+  // 落位，不再沉到末尾；根内与根外在同一条时间轴上竞争，看最上面几张即可掌握最新变化。
+  if (isSession) {
+    const sortAt = (x) => {
+      const t = Number(x?.dialogAt) || 0
+      return t > 0 ? t : (Number(x?.mtime) || 0)
+    }
+    const seenRel = new Set(matches.map((m) => String(m.relPath ?? '')))
+    const extra = []
+    for (const d of [...delivered, ...referenced]) {
+      if (!deliveryKindMatch(d)) continue
+      const rel = String(d?.relPath ?? '')
+      // 引用资料「删除」= 隐藏（hiddenSet），隐藏项不能从主列表冒出来
+      if (rel === '' || seenRel.has(rel) || hiddenSet.has(rel)) continue
+      seenRel.add(rel)
+      extra.push({ ...d, sortAt: sortAt(d) })
+    }
+    // matches 里根内项也补上同一把排序键（dialogAt 缺省即 mtime）
+    for (const it of matches) it.sortAt = sortAt(it)
+    if (extra.length > 0) matches.push(...extra)
+    matches.sort((a, b) => (Number(b.sortAt) || 0) - (Number(a.sortAt) || 0))
+  } else {
+    matches.sort((a, b) => b.mtime - a.mtime)
+  }
   const total = matches.length
   // 分页：每页 maxItems 条，保留 total 供页码条使用
   // 全局分组模式下不分页（客户端自己分组折叠），所有条目都返回摘要
@@ -2875,26 +2866,17 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
      */
     const seenDeliveryRels = new Set(allItemsSummary.map((x) => x.relPath))
     /**
-     * 2026-12-09 v1.7.21：当前对话的「引用资料」在 session 视图里单独成区、
-     * 不计入顶部素材数；全局补齐交付项时若把它们也算进组头，
-     * 同一会话就会出现「全局素材 183 / 当前对话素材 177」这种数量不一致。
-     * 这里按绝对路径排除引用资料，只补真正的本次产出。
+     * 2026-12-28：口径统一 —— 引用资料与根外产出都进全局分组，
+     * 与「当前对话」视图一一对应，不再出现「全局当前组比打开对话少几张」。
+     * 先补本次产出，再补引用资料；都用 seenDeliveryRels 去重（引用项带 origin='reference'
+     * 让前端挂「引用」角标，与产出区分）。
      */
-    const referencedAbsSet = new Set()
-    for (const d of globalCurrentReferenced) {
-      const p = typeof d === 'string' ? d : d?.absPath
-      if (typeof p === 'string' && p !== '') {
-        try { referencedAbsSet.add(path.resolve(p).toLowerCase()) } catch { /* 跳过 */ }
-      }
-    }
     globalCurrentDeliveries = globalCurrentDeliveries.map(applyManualToDelivery)
-    for (const d of globalCurrentDeliveries) {
+    for (const d of [...globalCurrentDeliveries, ...globalCurrentReferenced]) {
       if (d === null || typeof d !== 'object') continue
       if (!deliveryKindMatch(d)) continue
-      const dAbs = typeof d.absPath === 'string' ? d.absPath : ''
-      if (dAbs !== '' && referencedAbsSet.has(path.resolve(dAbs).toLowerCase())) continue
       const rel = String(d.relPath ?? '')
-      if (rel === '' || seenDeliveryRels.has(rel)) continue
+      if (rel === '' || seenDeliveryRels.has(rel) || hiddenSet.has(rel)) continue
       seenDeliveryRels.add(rel)
       allItemsSummary.push({
         absPath: d.absPath,
@@ -2910,6 +2892,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         name: d.name,
         extension: d.extension,
         ...(d.mediaType !== undefined ? { mediaType: d.mediaType } : {}),
+        ...(d.origin === 'reference' ? { origin: 'reference' } : {}),
+        ...(Number(d.dialogAt) > 0 ? { dialogAt: Number(d.dialogAt) } : {}),
       })
     }
 
@@ -2928,7 +2912,7 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
         if (d === null || typeof d !== 'object') continue
         if (!deliveryKindMatch(d)) continue
         const rel = String(d.relPath ?? '')
-        if (rel === '' || seenDeliveryRels.has(rel)) continue
+        if (rel === '' || seenDeliveryRels.has(rel) || hiddenSet.has(rel)) continue
         seenDeliveryRels.add(rel)
         const md = applyManualToDelivery(d)
         globalHistoryDeliveries.push(md)
@@ -2946,6 +2930,8 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
           name: d.name,
           extension: d.extension,
           ...(d.mediaType !== undefined ? { mediaType: d.mediaType } : {}),
+          ...(d.origin === 'reference' ? { origin: 'reference' } : {}),
+          ...(Number(d.dialogAt) > 0 ? { dialogAt: Number(d.dialogAt) } : {}),
         })
       }
     }
@@ -3034,37 +3020,22 @@ export async function scanGallery(config, kind = 'image', scope = 'global', sess
     maxDepth: opts.maxDepth,
     generatedAt: now,
     items: visible,
-    // v1.6.8：当前对话专属的只读交付分区（全局视图恒为空）
-    delivered: isSession ? delivered.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
-    // 2026-12-02：Agent 读过但没有写出证据的文件，单独给「引用资料」分区
-    // v1.7.5：引用类隐藏后不再展示（删除=隐藏），与文件画廊主列表同一套 hiddenSet。
-    referenced: isSession ? referenced.filter((d) => !hiddenSet.has(String(d?.relPath ?? ''))) : [],
+    // 2026-12-28：根外产出与引用资料已并入 items 主列表，统一时间倒序，
+    // 不再单独成区。保留这两个空字段仅为兼容旧读取方；hiddenSet 已在前面对
+    // delivered / referenced 过滤后并入 matches，隐藏项不会从主列表冒出来。
+    delivered: [],
+    referenced: [],
     total,
-    // 2026-12-02：本对话「本次产出」里属于当前画廊类型的条数。
-    // 单独给，不动 total —— total 是资产根内条数，分页页码靠它算；
-    // 前端把两者相加显示「62 / 62 条」，交付分区本身不分页。
-    // 2026-12-03：全局分支还要算上历史对话的产出根外交付（globalHistoryDeliveries），
-    // 否则它们进了 groups 的 files 却不进这里，组内之和会大于「总数 + 交付」。
-    // v1.7.5：引用资料的「删除」= 隐藏 = 取消展示。delivered / referenced 走的是
-    // @@delivery@@ 虚拟路径，原来直接返回、没过 hiddenSet，导致隐藏写了设置但刷新后照样出现。
-    // 这里按 relPath 精确过滤（文件仍在磁盘上，只是不列出），deliveredAbsSet 不动，
-    // 避免隐藏后从分区消失却又从主列表冒出来。
-    deliveredTotal: (isSession ? delivered.filter((d) => !hiddenSet.has(String(d?.relPath ?? '')))
-      : [...globalCurrentDeliveries, ...globalHistoryDeliveries]).filter(deliveryKindMatch).length,
+    // 2026-12-28：根外项已计入 total，交付计数归零避免顶部翻倍。
+    // 全局分支仍需给 groups 的补齐计数（groups[].counts 靠它对齐组内之和）。
+    deliveredTotal: isSession ? 0
+      : [...globalCurrentDeliveries, ...globalHistoryDeliveries].filter(deliveryKindMatch).length,
     // 2026-11-15：分类小数字按「本视图全部」算，不能只数第一页 60 张。
-    // 全局视图靠 groups[].counts，当前对话视图没有 groups，前端以前只能数 items，
-    // 结果与全局「当前对话」组的小标签对不上（老板 19:18 实测报的）。
+    // 2026-12-28：根外项已并入 matches，这里一次数全，不再额外累加 delivered。
     counts: (() => {
       const c = { final: 0, input: 0, intermediate: 0, unknown: 0 }
       for (const m of matches) {
         const k = String(m?.category ?? 'unknown')
-        if (Object.prototype.hasOwnProperty.call(c, k)) c[k] += 1
-      }
-      // 2026-12-02：交付项也计入 —— 只在产出根外产出的对话，
-      // 以前这里四个数全是 0，顶部统计整行不出现（老板实测）。
-      for (const d of (isSession ? delivered : [])) {
-        if (!deliveryKindMatch(d)) continue
-        const k = String(d?.category ?? 'unknown')
         if (Object.prototype.hasOwnProperty.call(c, k)) c[k] += 1
       }
       return c

@@ -24,10 +24,13 @@ test('空状态分支：items / delivered / referenced 都为空才进入', () =
     '不能再退回只看 items.length 的旧判断')
 })
 
-test('正常分支：有产出或引用且无 items 时不显示筛选为空提示', () => {
-  const marker = ': (deliveredItems.length > 0 || referencedItems.length > 0) ? null'
-  assert.ok(CLIENT.includes(marker),
-    '有分区卡片时不应再渲染 filterEmptyHint')
+test('正常分支：有合并进主列表的产出或引用时不显示筛选为空提示', () => {
+  // 2026-12-28：根外产出与引用已并入 items，visibleItems.length > 0 即走主列表，
+  // 不再有「无 items 但有分区卡片」的第三态。
+  assert.ok(CLIENT.includes('? flatGridNode'), '主列表有内容时走网格')
+  assert.ok(CLIENT.includes("key: 'filterEmpty'"), '主列表为空才显示 filterEmptyHint')
+  assert.equal(CLIENT.includes(': (deliveredItems.length > 0 || referencedItems.length > 0) ? null'), false,
+    '旧的两分区空态回退已移除')
 })
 
 test('交付分区仍只在当前对话视图渲染', () => {

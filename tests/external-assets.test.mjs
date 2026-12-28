@@ -110,8 +110,11 @@ test('E5 本机集成：当前对话能把同目录外部图纳入并标素材',
   for (const grp of (g.groups ?? [])) {
     for (const f of (grp.files ?? [])) covered.add(f.relPath)
   }
-  assert.equal(covered.size, g.total + Number(g.deliveredTotal ?? 0),
-    '重新归属只搬文件，不能丢文件（本次产出交付同样在组里）')
+  // 2026-12-28 口径统一：引用资料也并入全局分组，covered 会比
+  // 「根内 total + 交付 deliveredTotal」多出引用条数（均为 @@delivery@@ 虚拟路径）。
+  // 核心契约仍是「重新归属只搬文件，不能丢」：覆盖集不小于二者之和。
+  assert.ok(covered.size >= g.total + Number(g.deliveredTotal ?? 0),
+    '重新归属只搬文件，不能丢文件（本次产出交付与引用同样在组里）')
   const hist = g.groups?.find((x) => x.isHistory)
   assert.ok(hist?.fileCount > 0, '历史资产组仍要保留其它未归属文件')
 })
@@ -180,6 +183,9 @@ test('E7 本机集成：全局「当前对话」组与当前对话视图逐张�
   for (const grp of (g.groups ?? [])) {
     for (const f of (grp.files ?? [])) covered.add(f.relPath)
   }
-  assert.equal(covered.size, g.total + Number(g.deliveredTotal ?? 0),
-    '重新归属只搬文件，不能丢文件（本次产出交付同样在组里）')
+  // 2026-12-28 口径统一：引用资料也并入全局分组，covered 会比
+  // 「根内 total + 交付 deliveredTotal」多出引用条数（均为 @@delivery@@ 虚拟路径）。
+  // 核心契约仍是「重新归属只搬文件，不能丢」：覆盖集不小于二者之和。
+  assert.ok(covered.size >= g.total + Number(g.deliveredTotal ?? 0),
+    '重新归属只搬文件，不能丢文件（本次产出交付与引用同样在组里）')
 })

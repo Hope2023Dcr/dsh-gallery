@@ -45,9 +45,12 @@ test('C2 文件卡片：优先走 onCopyFile，老调用方仍能退化成文本
     '复制文件必须在兜底文本之前')
 })
 
-test('C3 两处文件卡片渲染都接上了复制文件（分组 + 扁平/当前对话）', () => {
-  const hits = client.split('onCopyFile: (relPath) => doCopyAssets([relPath]),').length - 1
-  assert.equal(hits, 2, `应有两处（分组视图 + 当前对话/扁平视图），实际 ${hits}`)
+test('C3 文件卡片渲染统一经 fileCardExtras 接上复制文件（分组 / 扁平 / 交付区共用一份）', () => {
+  // 2026-12-26 按钮统一：四个调用点共用 fileCardExtras，不再两处各写一遍
+  const helperStart = client.indexOf('const fileCardExtras = (item) => ({')
+  assert.ok(helperStart > 0, '要有共用文件卡交互函数')
+  const helper = client.slice(helperStart, helperStart + 1600)
+  assert.ok(helper.includes('onCopyFile: (relPath) => doCopyAssets([relPath]),'), '共用函数要接上复制文件')
   assert.ok(!client.includes('onCopy: (abs) => { void copyText(dragNameOf(item, abs)) }'),
     '旧的「复制结构化信息」传参必须撤掉')
 })
@@ -136,9 +139,13 @@ test('W2 写进输入框必须拦冒泡，否则会顺带打开查看器', () =>
   assert.ok(fn.includes('onWriteDraft(item, event)'), '必须把 item 交给上游')
 })
 
-test('W3 两处文件卡片都接上，且复用双击那条链路（不另造写草稿通道）', () => {
-  const hits = client.split('onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },').length - 1
-  assert.equal(hits, 2, `应有两处（分组视图 + 当前对话/扁平视图），实际 ${hits}`)
+test('W3 文件卡片统一经 fileCardExtras 接上，且复用双击那条链路（不另造写草稿通道）', () => {
+  // 2026-12-26 按钮统一：四个调用点共用 fileCardExtras，不再两处各写一遍
+  const helperStart = client.indexOf('const fileCardExtras = (item) => ({')
+  assert.ok(helperStart > 0, '要有共用文件卡交互函数')
+  const helper = client.slice(helperStart, helperStart + 1600)
+  assert.ok(helper.includes('onWriteDraft: (target, event) => { handleCardDoubleClick(target, event) },'),
+    '共用函数要复用双击链路写草稿')
   assert.ok(!client.includes('onWriteDraft: (target, event) => { void writeDraftToComposer'),
     '不能绕过 writeAssetToComposer 直接写草稿（附图与 toast 都在那条链路里）')
 })

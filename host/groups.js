@@ -37,6 +37,10 @@ export function buildGroups(summary, maxPerGroup = 120, currentSessionId = '', s
     // 2026-11-25：继承 / 共享来源标记透传给卡片（资产台只看全局分组）
     ...(item.inherited ? { inherited: true } : {}),
     ...(item.shared ? { shared: true } : {}),
+    // 2026-12-28：引用资料并入全局分组后，把来源标记透传给卡片挂「引用」角标
+    ...(item.origin === 'reference' ? { origin: 'reference' } : {}),
+    // 对话时刻（根外引用 / 交付），与当前对话主列表同轴排序
+    ...(Number(item.dialogAt) > 0 ? { dialogAt: Number(item.dialogAt) } : {}),
     // 阶段 2：与双击写进输入框同一套信息，别让 Agent 拿到少一截
     ...(item.maskOf !== undefined ? { maskOf: item.maskOf } : {}),
     categoryManual: item.categoryManual === true,
@@ -92,7 +96,12 @@ export function buildGroups(summary, maxPerGroup = 120, currentSessionId = '', s
 
   const out = []
   for (const g of groups.values()) {
-    g.files.sort((a, b) => b.mtime - a.mtime)
+    // 2026-12-28：与「当前对话」主列表同轴 —— 对话时刻（dialogAt）优先，回退文件生成时间 mtime
+    g.files.sort((a, b) => {
+      const sa = Number(a?.dialogAt) > 0 ? Number(a.dialogAt) : (Number(a?.mtime) || 0)
+      const sb = Number(b?.dialogAt) > 0 ? Number(b.dialogAt) : (Number(b?.mtime) || 0)
+      return sb - sa
+    })
     const counts = { final: 0, input: 0, intermediate: 0, unknown: 0 }
     for (const f of g.files) {
       if (counts[f.category] !== undefined) counts[f.category] += 1

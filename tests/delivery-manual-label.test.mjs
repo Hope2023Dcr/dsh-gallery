@@ -68,12 +68,12 @@ function configOf(f) {
   }
 }
 
-test('DL1 本批产出（根外交付）手动改标签后角标与统计同步变化', async () => {
+test('DL1 根外交付并入主列表后手动改标签，角标与统计同步变化', async () => {
   const f = makeFixture()
   try {
     const before = await scanGallery(configOf(f), 'image', 'session', 'session-test', 1)
-    const d0 = (before.delivered ?? []).find((d) => d.absPath === f.outsideImg)
-    assert.ok(d0, '根外交付应出现在本批产出')
+    const d0 = (before.items ?? []).find((d) => d.absPath === f.outsideImg)
+    assert.ok(d0, '2026-12-28：根外交付应并入主列表')
     assert.equal(d0.category, 'final', '自动判定应为成稿')
     assert.equal(d0.relPath, REL(f.outsideImg))
 
@@ -82,7 +82,7 @@ test('DL1 本批产出（根外交付）手动改标签后角标与统计同步�
     ])
 
     const after = await scanGallery(configOf(f), 'image', 'session', 'session-test', 1)
-    const d1 = (after.delivered ?? []).find((d) => d.absPath === f.outsideImg)
+    const d1 = (after.items ?? []).find((d) => d.absPath === f.outsideImg)
     assert.equal(d1?.category, 'intermediate', '手动改为过程稿后角标应跟着变')
     assert.equal(d1?.categoryManual, true, '应标出手动改过')
     assert.equal(d0.category, 'final', '扫描不得原地改脏上次的缓存对象')
@@ -92,29 +92,31 @@ test('DL1 本批产出（根外交付）手动改标签后角标与统计同步�
   }
 })
 
-test('DL2 根内产出被提升到本批产出后，改标签同样生效且不回主列表', async () => {
+test('DL2 根内产出与根外交付同在主列表，各自改标签生效且不重复', async () => {
   const f = makeFixture()
   try {
     const before = await scanGallery(configOf(f), 'image', 'session', 'session-test', 1)
-    const d0 = (before.delivered ?? []).find((d) => d.absPath === f.inRootImg)
-    assert.ok(d0, '根内产出应提升到本批产出')
-    assert.equal(d0.relPath, REL(f.inRootImg), '提升后 relPath 换成交付前缀')
+    const root0 = (before.items ?? []).find((d) => d.absPath === f.inRootImg)
+    const out0 = (before.items ?? []).find((d) => d.absPath === f.outsideImg)
+    assert.ok(root0, '根内产出在主列表')
+    assert.ok(out0, '根外交付也在主列表')
+    assert.equal(root0.relPath.startsWith('@@delivery@@'), false, '根内产出不再提升为交付前缀')
 
     await setLabelsBatch(f.settingsFile, [
-      { path: d0.relPath, label: { category: 'intermediate', from: d0.category } },
+      { path: root0.relPath, label: { category: 'intermediate', from: root0.category } },
     ])
 
     const after = await scanGallery(configOf(f), 'image', 'session', 'session-test', 1)
-    const d1 = (after.delivered ?? []).find((d) => d.absPath === f.inRootImg)
-    assert.equal(d1?.category, 'intermediate', '提升项的手动标签必须生效')
-    assert.equal(d1?.categoryManual, true)
-    assert.equal((after.items ?? []).some((it) => it.absPath === f.inRootImg), false, '不得回到主列表')
+    const root1 = (after.items ?? []).find((d) => d.absPath === f.inRootImg)
+    assert.equal(root1?.category, 'intermediate', '根内产出手动标签必须生效')
+    assert.equal(root1?.categoryManual, true)
+    assert.equal((after.items ?? []).filter((it) => it.absPath === f.inRootImg).length, 1, '不得出现两遍')
   } finally {
     fs.rmSync(f.base, { recursive: true, force: true })
   }
 })
 
-test('DL3 全局当前对话组与本批产出同口径', async () => {
+test('DL3 全局当前对话组与主列表同口径', async () => {
   const f = makeFixture()
   try {
     const before = await scanGallery(configOf(f), 'image', 'session', 'session-test', 1)
@@ -126,8 +128,8 @@ test('DL3 全局当前对话组与本批产出同口径', async () => {
     const cur = (g.groups ?? []).find((x) => x.sessionId === 'session-test' || x.isCurrent === true)
     const item = (cur?.files ?? []).find((x) => x.absPath === f.outsideImg)
     assert.ok(item, '全局当前对话组应包含该交付项')
-    assert.equal(item.category, 'intermediate', '全局组分类不得与本批产出漂移')
-    assert.ok(before.delivered.length > 0)
+    assert.equal(item.category, 'intermediate', '全局组分类不得与主列表漂移')
+    assert.ok(before.items.length > 0)
   } finally {
     fs.rmSync(f.base, { recursive: true, force: true })
   }
