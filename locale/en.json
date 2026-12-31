@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Output Gallery",
-    "description": "A live gallery of your agent's outputs in the DSH sidebar: images, files, audio and video appear as they are written, with today's outputs pinned, region annotations, frame capture, crop, before/after compare and ComfyUI-ready masks. Everything stays local; feedback is written as a draft and never sent automatically."
+    "description": "A live gallery of your agent's outputs in the DSH sidebar: images, files, audio and video appear as they are written, with region annotations, frame capture, crop, before/after compare and ComfyUI-ready masks. Everything stays local; feedback is written as a draft and never sent automatically."
   }
 }
