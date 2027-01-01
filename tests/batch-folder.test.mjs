@@ -18,11 +18,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extractBatchOutDirs, isBatchFolderUsable, measureBatchFolder } from '../host/scan.js'
 import { isBatchFolderAllowed, rememberBatchFolders } from '../host/media.js'
+import { SCAN_SRC } from './_scan-src.mjs'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const HTTP = fs.readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
-const SCAN = fs.readFileSync(path.join(ROOT, 'host', 'scan.js'), 'utf8')
+const HTTP = HTTP_SRC
+const SCAN = SCAN_SRC
 
 /** 造一行 tool/call 日志（arguments 是字符串，所以转换两次）。 */
 function callLine(cmd, at = 1_800_000_000_000, name = 'pwsh') {

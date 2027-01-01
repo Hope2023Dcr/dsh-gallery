@@ -8,8 +8,9 @@ import { readFileSync } from 'node:fs'
 
 import { sweepContext, contextFilePath } from '../host/context.js'
 import { DEFAULTS } from '../host/constants.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
-const httpJs = readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
+const httpJs = HTTP_SRC
 const clientJs = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 async function makeCtx(recent, extra = {}) {
@@ -61,7 +62,7 @@ test('sweepContext：文件不存在 / 格式坏都不抛错', async () => {
 })
 
 test('clearState：必须是两阶段（dryRun 报数 + digest 校验）', () => {
-  const block = httpJs.slice(httpJs.indexOf("if (op === 'clearState') {"), httpJs.indexOf("if (op === 'groupMore') {"))
+  const block = httpJs.slice(httpJs.indexOf("if (op === 'clearState') {"), httpJs.indexOf("if (op === 'openExportDir') {"))
   assert.ok(block.length > 0, '找不到 clearState 的实现')
   assert.ok(block.includes('if (body?.dryRun !== false)'), 'dryRun 逻辑丢了：会一点就真删')
   assert.ok(block.includes('digest'), '没有 digest 校验')
@@ -73,7 +74,7 @@ test('clearState：必须是两阶段（dryRun 报数 + digest 校验）', () =>
 })
 
 test('clearState：只清登记文件，绝不碰资产文件', () => {
-  const block = httpJs.slice(httpJs.indexOf("if (op === 'clearState') {"), httpJs.indexOf("if (op === 'groupMore') {"))
+  const block = httpJs.slice(httpJs.indexOf("if (op === 'clearState') {"), httpJs.indexOf("if (op === 'openExportDir') {"))
   // 唯一的 rm 必须是 context 文件
   const rms = block.match(/fsp\.rm\([^)]*\)/g) ?? []
   assert.equal(rms.length, 1, `rm 出现了 ${rms.length} 次，只该删浏览记录`)

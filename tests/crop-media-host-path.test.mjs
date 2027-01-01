@@ -21,9 +21,10 @@ import { fileURLToPath } from 'node:url'
 
 import { tmpPathFor } from '../host/derive.js'
 import { cropMediaFile, findFfmpeg, findFfprobe, probeDuration } from '../host/trim.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const http = readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const http = HTTP_SRC
 const client = readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 
 function run(bin, args) {
@@ -100,7 +101,7 @@ test('坏命名（xxx.mp4.tmp-x）确实会让 ffmpeg 无法推断容器', { ski
 
 // ---- 5. 源码契约：Host 必须走真函数；错误原因要能传到前端 ----
 test('Host 用 tmpPathFor，且 callHost 把 error.message 带出来', () => {
-  assert.match(http, /import \{[^}]*tmpPathFor[^}]*\} from '\.\/derive\.js'/, 'http.js 未导入 tmpPathFor')
+  assert.match(http, /import \{[^}]*tmpPathFor[^}]*\} from '\.{1,2}\/derive\.js'/, 'http.js 未导入 tmpPathFor')
   assert.match(http, /const tmpAbs = tmpPathFor\(outAbs\)/, 'Host 未走真函数（可能又漂移回内联拼接）')
   assert.doesNotMatch(http, /\$\{outAbs\}\.tmp-/, '仍存在把 .tmp 追加到扩展名之后的旧写法')
   assert.match(client, /await response\.text\(\)/, 'callHost 未读取错误响应体')

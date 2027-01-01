@@ -7,9 +7,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const CLIENT = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-const HTTP = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
+const HTTP = HTTP_SRC
 
 test('D1 交付卡片右键保留复制文件与打开所在位置', () => {
   assert.ok(CLIENT.includes("entry('reveal', t('ctxReveal'), '📂', () => actions.onReveal())"))

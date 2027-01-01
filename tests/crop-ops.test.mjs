@@ -10,9 +10,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const httpJs = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const httpJs = HTTP_SRC
 const clientJs = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 
 test('Host 注册了四个新 op', () => {
@@ -22,7 +23,7 @@ test('Host 注册了四个新 op', () => {
 })
 
 test('cropMedia 走抽出来的 trim 模块（可测的那份）', () => {
-  assert.ok(httpJs.includes("from './trim.js'"), 'http.js 未引用 trim.js')
+  assert.ok(httpJs.includes("trim.js'"), 'http.js 未引用 trim.js')
   assert.ok(httpJs.includes('cropMediaFile({'), 'cropMedia 未调用 cropMediaFile')
   const trim = fs.readFileSync(path.join(ROOT, 'host/trim.js'), 'utf8')
   assert.ok(trim.includes('probeDuration'), 'trim.js 缺少 ffprobe 校验')
@@ -31,7 +32,7 @@ test('cropMedia 走抽出来的 trim 模块（可测的那份）', () => {
 })
 
 test('派生文件命名共用 derive.js', () => {
-  assert.ok(httpJs.includes("from './derive.js'"), 'http.js 未引用 derive.js')
+  assert.ok(httpJs.includes("derive.js'"), 'http.js 未引用 derive.js')
   assert.ok(httpJs.includes("makeDerivedName('裁剪-'"), '裁剪产物缺少命名前缀')
   assert.ok(httpJs.includes('pngBufferFrom('), '图片落盘缺少 PNG 校验')
 })
@@ -45,7 +46,8 @@ test('粘贴边界：文件大小上限与目录归属', () => {
 test('红线：新增 op 不发起任何外部网络请求', () => {
   // 只允许本地 fs / child_process；出现 fetch/axios/http.request 就是越界
   const opsStart = httpJs.indexOf("op === 'pasteImage'")
-  const opsEnd = httpJs.indexOf("unknown-op")
+  const opsEndRaw = httpJs.indexOf("unknown-op", opsStart)
+  const opsEnd = opsEndRaw > opsStart ? opsEndRaw : httpJs.length
   assert.ok(opsStart > 0 && opsEnd > opsStart, '定位新 op 区段失败')
   const region = httpJs.slice(opsStart, opsEnd)
   for (const bad of ['fetch(', 'axios', 'http.request', 'https.request']) {

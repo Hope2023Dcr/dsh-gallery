@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runRefreshSelfCheck } from '../host/refresh-selfcheck.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const SC = fs.readFileSync(fileURLToPath(new URL('../host/refresh-selfcheck.js', import.meta.url)), 'utf8')
-const HTTP = fs.readFileSync(fileURLToPath(new URL('../host/http.js', import.meta.url)), 'utf8')
+const HTTP = HTTP_SRC
 const CLIENT = fs.readFileSync(fileURLToPath(new URL('../client.js', import.meta.url)), 'utf8')
 const INDEX = fs.readFileSync(fileURLToPath(new URL('../index.js', import.meta.url)), 'utf8')
 

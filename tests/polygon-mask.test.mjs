@@ -18,11 +18,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8')
 const client = read('client.js')
-const httpJs = read('host/http.js')
+const httpJs = HTTP_SRC
 const framesJs = read('host/frames.js')
 const scanJs = read('host/scan.js')
 const hostText = read('host/feedback-text.js')

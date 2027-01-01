@@ -21,10 +21,11 @@ import { readFileSync } from 'node:fs'
 
 import { buildGroups } from '../host/groups.js'
 import { readHiddenSessions, writeHiddenSessions } from '../host/settings.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const httpSrc = readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+const httpSrc = HTTP_SRC
 const scanSrc = readFileSync(path.join(ROOT, 'host', 'scan.js'), 'utf8')
 
 function item(relPath, refs) {

@@ -13,12 +13,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { svgWithStrokeWidth } from '../host/preview.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PY = fs.readFileSync(path.join(ROOT, 'host', 'preview_render.py'), 'utf8')
 const JS = fs.readFileSync(path.join(ROOT, 'host', 'preview.js'), 'utf8')
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const HTTP = fs.readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+const HTTP = HTTP_SRC
 
 test('C1 渲染层强制黑线 + 白背景', () => {
   assert.ok(PY.includes('from ezdxf.addons.drawing.config import Configuration, ColorPolicy, BackgroundPolicy'),

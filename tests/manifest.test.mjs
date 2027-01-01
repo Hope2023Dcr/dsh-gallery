@@ -10,6 +10,7 @@ import {
   buildManifest, csvCell, manifestToCsv, manifestToJson, manifestFileBase,
   normalizeRelPath, formatBytes, formatLocalTime, MANIFEST_SCHEMA,
 } from '../host/manifest.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const entry = (relPath, extra = {}) => ({
   relPath,
@@ -292,7 +293,7 @@ test('显式选中的一批必须含继承/共享资产，且两个出口同口�
 
   // 契约层：两个调用方在「有显式选中」时都必须把它透成 includeInherited: true。
   // 只测内核测不出这个坑 —— 内核两态都对，错的是调用方没传。
-  const httpSrc = await fsp.readFile(new URL('../host/http.js', import.meta.url), 'utf8')
+  const httpSrc = HTTP_SRC
   assert.match(
     httpSrc,
     /includeInherited:\s*relPaths\.length\s*>\s*0/,

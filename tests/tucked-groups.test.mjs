@@ -28,10 +28,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const httpSrc = readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+const httpSrc = HTTP_SRC
 
 test('后端：groupMore 认 force:true，强制绕过 10 分钟缓存真扫一次', () => {
   assert.match(

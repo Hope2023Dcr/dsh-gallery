@@ -17,10 +17,11 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isInside } from '../host/fsutil.js'
 import { resolveOptions } from '../host/settings.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const http = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const http = HTTP_SRC
 const scan = fs.readFileSync(path.join(ROOT, 'host/scan.js'), 'utf8')
 
 /** 按大括号配平切出真函数源码（不是复制品）。 */

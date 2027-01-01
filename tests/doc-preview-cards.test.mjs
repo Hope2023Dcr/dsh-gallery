@@ -17,10 +17,11 @@ import { fileURLToPath } from 'node:url'
 import { zstdCompressSync } from 'node:zlib'
 import { scanGallery } from '../host/scan.js'
 import { contentTypeFor } from '../host/media.js'
+import { SCAN_SRC } from './_scan-src.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const SCAN = fs.readFileSync(path.join(ROOT, 'host', 'scan.js'), 'utf8')
+const SCAN = SCAN_SRC
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
 

@@ -7,10 +7,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { SCAN_SRC } from './_scan-src.mjs'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const CLIENT = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-const SCAN = fs.readFileSync(new URL('../host/scan.js', import.meta.url), 'utf8')
-const HTTP = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
+const SCAN = SCAN_SRC
+const HTTP = HTTP_SRC
 
 test('U1 前端有「本批产出 / 引用资料」两块分区与各自角标（2026-12-26 方案 B 改名）', () => {
   assert.ok(CLIENT.includes("deliveredSection: '本批产出'"))

@@ -10,9 +10,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const httpJs = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const httpJs = HTTP_SRC
 const clientJs = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 
 /** 取某个 if 块的源码切片（按下一个同级锚点截断），用于「这一块里不许写盘」这类断言。 */
@@ -28,7 +29,7 @@ test('Host 新增 categoryPaths：纯读、只回 relPath 数组', () => {
   // 结束标记必须是下一个 op，不能用 groupMore —— 中间还插了 exportManifest / clearState，
   // 后者带 fsp.rm（删浏览记录），切进来就会误判 categoryPaths 有写操作。
   const block = sliceBlock(httpJs, "if (op === 'categoryPaths') {",
-    "if (op === 'exportManifest') {")
+    "if (op === 'groupMore') {")
   assert.ok(block.includes("return json({ ok: true, category: wanted, count: paths.length, truncated, paths })"),
     'categoryPaths 没有按约定回 paths 数组')
   for (const bad of ['writeFile(', 'unlink(', 'fsp.rm(', 'rename(']) {
@@ -51,16 +52,16 @@ test('categoryPaths 与 exportManifest 共用 collectAllEntries（圈中多少�
 
   // 一致性契约（v1.5.0）：两个入口都必须调同一个函数。
   // 谁另写一份，就会重演「圈中 300 张、导出只有 60 张」那种对不上的事。
-  const pickBlock = sliceBlock(httpJs, "if (op === 'categoryPaths') {", "if (op === 'exportManifest') {")
+  const pickBlock = sliceBlock(httpJs, "if (op === 'categoryPaths') {", "if (op === 'groupMore') {")
   assert.ok(pickBlock.includes('await collectAllEntries('), 'categoryPaths 没走共用收集函数')
-  const exportBlock = sliceBlock(httpJs, "if (op === 'exportManifest') {", "if (op === 'groupMore') {")
+  const exportBlock = sliceBlock(httpJs, "if (op === 'exportManifest') {", "if (op === 'exportList') {")
   assert.ok(exportBlock.includes('await collectAllEntries('), 'exportManifest 没走共用收集函数')
   assert.ok(exportBlock.includes('buildManifest({'), 'exportManifest 没走清单内核')
 })
 
 test('categoryPaths 的未知分类口径与列表一致（空 → unknown）', () => {
   const block = sliceBlock(httpJs, "if (op === 'categoryPaths') {",
-    "if (op === 'exportManifest') {")
+    "if (op === 'groupMore') {")
   assert.ok(block.includes("typeof f?.category === 'string' && f.category !== '' ? f.category : 'unknown'"),
     '空分类没有归到 unknown，会与台面显示不一致')
   assert.ok(block.includes("['final', 'input', 'intermediate', 'unknown'].includes(wanted)"),

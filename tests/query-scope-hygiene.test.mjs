@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { SCAN_SRC } from './_scan-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8')
@@ -27,7 +28,7 @@ test('Q1 isFreshSince：拿不到会话开始时间一律不放宽，旧文件�
 })
 
 test('Q2 两处同目录放宽必须共用同一把尺子', () => {
-  const src = read('host/scan.js')
+  const src = SCAN_SRC
   assert.match(src, /export function isFreshSince/)
   assert.match(src, /sessionStartMs = Number\(scopeInfo\.sessionStartMs\) \|\| 0/)
   assert.match(src, /globalCurrentStartMs = Number\(current\.sessionStartMs\) \|\| 0/)

@@ -20,7 +20,7 @@
  *   · 失败要能降级：任何一项读不到源码，标成 warn 而不是让面板崩掉
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
@@ -45,6 +45,22 @@ function readSource(name) {
     try { return readFileSync(p, 'utf8') } catch { /* 试下一个 */ }
   }
   return ''
+}
+
+/**
+ * 读取整个 http 模块（入口 http.js + host/http/ 子模块）合并源码。
+ * 2027-01-01 按 op 域拆分后，cacheKey / changes 分支落在子模块里；
+ * 合并读取后自检仍能跨文件核对，口径与拆分前一致。
+ */
+function readHttpSource() {
+  const parts = [readSource('http.js')]
+  try {
+    const dir = path.join(HERE, 'http')
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.js')).sort()) {
+      parts.push(readFileSync(path.join(dir, f), 'utf8'))
+    }
+  } catch { /* 未拆分时没有 http/ 子目录，退回只读入口 */ }
+  return parts.join('\n')
 }
 
 /** 扫描器实际收录的扩展名 = 图片 + 音视频 + 文件 + 看过的图。 */
@@ -106,7 +122,7 @@ export function runRefreshSelfCheck() {
 
   // ── 表 3：列表缓存键四要素 ──────────────────────────────────────
   // 四个指纹缺一个，就会出现「信号到了但 4 秒内命中旧快照」。
-  const httpSrc = readSource('http.js')
+  const httpSrc = readHttpSource()
   const cacheBlock = cacheKeyBlock(httpSrc)
   const cacheFingerprints = [
     ['outsideFingerprint', '根外收录统一指纹'],

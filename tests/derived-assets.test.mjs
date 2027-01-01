@@ -22,13 +22,14 @@ import { fileURLToPath } from 'node:url'
 import { registerFrame } from '../host/frames.js'
 import { scanGallery } from '../host/scan.js'
 import { extractSessionTitle, extractSessionTitleFast } from '../host/session-index.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
 
 test('静态：五个派生 op 落盘后都登记归属', () => {
-  const http = read('host/http.js')
+  const http = HTTP_SRC
   for (const op of ['pasteImage', 'pasteFile', 'pasteFiles', 'cropImage', 'cropMedia']) {
     assert.ok(http.includes(`if (op === '${op}')`), `Host 缺少 op ${op}`)
   }

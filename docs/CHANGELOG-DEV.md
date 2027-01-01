@@ -16,6 +16,15 @@
 >
 > 本文件保留 `1.7.0` 及更早条目以便对照；下方日期号条目均为本地开发记录，不单独发版。
 
+## 2027.01.01 · 大文件拆分：host/scan.js 与 host/http.js 按职责拆子模块（本地）
+> **【本地 · 未发布】** 纯搬家重构，行为零变化；对外导出名与接口保持不变。
+
+- **scan.js 拆分**（原 154,777 B / 3,082 行 → 入口 87,059 B / 1,597 行）：`scan/walk.js`（目录遍历与扩展名分派）、`scan/classify.js`（分类与标签判定）、`scan/index-cache.js`（会话索引与磁盘缓存）；`host/scan.js` 只留入口与再导出，原 28 个导出名全保留。
+- **http.js 拆分**（原 166,451 B / 3,511 行 → 入口 2,801 B / 61 行）：按 op 域拆成 `http/shared.js`（缓存/去重/共享工具）、`http/search.js`、`http/derived.js`、`http/media-route.js`、`http/ops-list.js`、`http/ops-export.js`、`http/ops-settings.js`、`http/ops-labels.js`、`http/ops-delete.js`、`http/ops-media.js`；入口按序调用 6 个 `handle*Ops`，未认领仍回 `unknown-op`，原导出名全部再导出。
+- **自检与测试**：`host/refresh-selfcheck.js` 改为合并读取 `http.js` + `host/http/*.js`（口径与拆分前一致）；新增 `tests/_scan-src.mjs` / `tests/_http-src.mjs` 合并源码读取器，相关文本断言测试改用它。
+- **打包**：`package.json` 的 `files` 补 `host/scan/*.js`、`host/http/*.js`（原 `host/*.js` 不含子目录）；`npm pack --dry-run` 确认 13 个子模块全部进包（共 64 文件）。
+- **测试**：全量 743 项 / 735 过 / 0 败 / 8 跳；`client-render-smoke` 通过。
+
 ## v1.7.6 · 引用资料融合主列表按对话时刻排序 + 全局口径统一 + 自更新通道（更新/稍后/跳过此版本）+ 撤旧版本按钮（2026-12-28，公开版）
 > **【公开版 · 已发布】** npm tag `1.7.6`（2026-12-28，shasum `fa2b9944bfa8c6a672a17dd26ccb960e739ea96d`），GitHub Release `v1.7.6` 与 dsh.so L5 均对应本条代码。
 

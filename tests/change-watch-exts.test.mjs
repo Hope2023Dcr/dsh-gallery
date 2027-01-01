@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { DEFAULTS } from '../host/constants.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const CHANGES = fileURLToPath(new URL('../host/changes.js', import.meta.url))
 const src = fs.readFileSync(CHANGES, 'utf8')
@@ -25,7 +26,7 @@ test('W2 新增的四类资产都能触发 fs.watch 变动信号', () => {
   }
 })
 
-const HTTP = fs.readFileSync(fileURLToPath(new URL('../host/http.js', import.meta.url)), 'utf8')
+const HTTP = HTTP_SRC
 
 test('W3 四类根外源走同一个统一指纹、一路 bump', () => {
   assert.match(HTTP, /const outsideBaselineBySid = new Map\(\)/, '根外统一基线按 sessionId 存放')

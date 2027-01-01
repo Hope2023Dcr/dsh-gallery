@@ -11,9 +11,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const httpJs = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const httpJs = HTTP_SRC
 const clientJs = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 
 test('Host delete 接受 paths 数组，单条只是长度 1 的特例', () => {

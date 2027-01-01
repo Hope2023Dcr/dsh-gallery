@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { promises as fsp } from 'node:fs'
 
 import { manifestFileBase, sanitizeSource } from '../host/manifest.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const manifestOf = (n) => ({
   generatedAt: new Date(2026, 10, 25, 10, 43, 0).getTime(),
@@ -45,7 +46,7 @@ test('文件名整体仍然不含 Windows 非法字符', () => {
 })
 
 test('契约：导出时必须把来源交给内核，并把这次导出登记进索引', async () => {
-  const httpSrc = await fsp.readFile(new URL('../host/http.js', import.meta.url), 'utf8')
+  const httpSrc = HTTP_SRC
   assert.match(
     httpSrc,
     /manifestFileBase\(manifest,\s*\{\s*categories,\s*source:\s*sourceLabel\s*\}\)/,

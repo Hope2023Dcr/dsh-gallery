@@ -13,10 +13,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const clientSrc = readFileSync(path.join(root, 'client.js'), 'utf8')
-const httpSrc = readFileSync(path.join(root, 'host', 'http.js'), 'utf8')
+const httpSrc = HTTP_SRC
 
 test('局部刷新取组明细必须带 groupKey（漏传会回空数组）', () => {
   assert.ok(clientSrc.includes('groupKey: sid'), 'groupMore 调用又漏了 groupKey')

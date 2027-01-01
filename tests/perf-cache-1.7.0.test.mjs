@@ -19,6 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { SCAN_SRC } from './_scan-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8')
@@ -246,14 +247,14 @@ test('P10 尺寸缓存必须按 mtime+size 校验，不许只按路径', () => {
 })
 
 test('P11 会话解析缓存必须给拷贝，不许直接返回缓存对象', () => {
-  const src = read('host/scan.js')
+  const src = SCAN_SRC
   assert.match(src, /scopeCache\.get\(cacheKey\)[\s\S]{0,200}cloneScopeInfo\(cached\)/,
     '命中缓存必须走 cloneScopeInfo，否则派生标签会跨轮污染')
   assert.match(src, /categoryByRel: new Map/, 'Map 必须复制')
 })
 
 test('P12 七个提取器共用同一份切行结果，不许再各自 split', () => {
-  const src = read('host/scan.js')
+  const src = SCAN_SRC
   assert.match(src, /export function linesOf/, '必须有 linesOf')
   assert.equal(/logText\.split\('\\n'\)/.test(src), false, '主日志不许再自己 split')
 })

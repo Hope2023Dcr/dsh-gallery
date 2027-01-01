@@ -15,10 +15,11 @@ import { writeContext, readContext, contextFilePath, sanitizeContext } from '../
 import { buildContextToolDefinition, registerTools, CONTEXT_TOOL_NAME, renderContext } from '../host/tools.js'
 import { registerOpsRoute } from '../host/http.js'
 import { ROUTE } from '../host/constants.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const httpSrc = fs.readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+const httpSrc = HTTP_SRC
 const toolsSrc = fs.readFileSync(path.join(ROOT, 'host', 'tools.js'), 'utf8')
 
 const SCHEMA_KEYS = new Set([

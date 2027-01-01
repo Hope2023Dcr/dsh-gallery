@@ -19,6 +19,7 @@ import {
 } from '../host/frames.js'
 import { scanGallery } from '../host/scan.js'
 import { makeFeedback, renderFeedbackText } from '../host/feedback-text.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')
@@ -30,7 +31,7 @@ test('静态：截帧不再走浏览器下载，改走 Host 的 saveFrame', () =
   assert.ok(client.includes('mediaGrabFrameSaved'), '缺少「已存入当前对话资产」提示')
   assert.ok(client.includes('frameOf: it.frameOf'), '反馈篮条目没有带出帧来源')
 
-  const http = read('host/http.js')
+  const http = HTTP_SRC
   assert.ok(http.includes("if (op === 'saveFrame')"), 'Host 没有 saveFrame 路由')
   assert.ok(http.includes('0x89 && buf[1] === 0x50'), '缺少 PNG 魔数校验')
   assert.ok(http.includes('listCache.clear()'), '保存后没有清列表缓存，新资产不会立刻出现')

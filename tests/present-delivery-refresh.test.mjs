@@ -21,10 +21,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { zstdDecompressSync } from 'node:zlib'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const HTTP = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const HTTP = HTTP_SRC
 
 function countPresented(text) {
   let count = 0

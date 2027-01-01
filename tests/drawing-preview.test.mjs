@@ -13,10 +13,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PREVIEW_EXTS, renderPreview } from '../host/preview.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const HTTP = fs.readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+const HTTP = HTTP_SRC
 
 test('P1 扩展名白名单：dxf / dwg 支持，skp 明确不支持', () => {
   assert.ok(PREVIEW_EXTS.has('.dxf'))

@@ -11,6 +11,7 @@ import os from 'node:os'
 import { promises as fsp } from 'node:fs'
 
 import { applyAssetFilter, relevanceScore, sortByRelevance } from '../host/http.js'
+import { HTTP_SRC } from './_http-src.mjs'
 import { buildGroups } from '../host/groups.js'
 
 // 不存在的配置文件：applyAssetFilter 读 marks 时会兜底成空对象，测试零落盘。
@@ -112,7 +113,7 @@ test('阶段 2：分组明细补齐遮罩、手动标签与对话信息', () => 
 })
 
 test('阶段 2：假筛法已从代码里彻底移除', async () => {
-  const http = await fsp.readFile(new URL('../host/http.js', import.meta.url), 'utf8')
+  const http = HTTP_SRC
   const client = await fsp.readFile(new URL('../client.js', import.meta.url), 'utf8')
   const tools = await fsp.readFile(new URL('../host/tools.js', import.meta.url), 'utf8')
   for (const [name, src] of [['http.js', http], ['client.js', client], ['tools.js', tools]]) {

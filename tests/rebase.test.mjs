@@ -11,13 +11,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8')
 const client = read('client.js')
 const groupsSrc = read('host/groups.js')
 const scanSrc = read('host/scan.js')
-const httpSrc = read('host/http.js')
+const httpSrc = HTTP_SRC
 const indexSrc = read('host/session-index.js')
 
 test('T1 分组排序与 0.14.1 逐字一致，sessionState 只展示不排序', () => {

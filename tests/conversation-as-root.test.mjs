@@ -26,10 +26,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { SCAN_SRC } from './_scan-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8')
-const scanJs = read('host/scan.js')
+const scanJs = SCAN_SRC
 
 const scan = await import(pathToFileURL(path.join(ROOT, 'host/scan.js')).href)
 const { isScannableOutsideDir, scanGallery } = scan

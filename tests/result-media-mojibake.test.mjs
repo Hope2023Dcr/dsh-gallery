@@ -28,9 +28,9 @@ import {
   scanGallery,
   RESULT_MEDIA_WINDOW_MS,
 } from '../host/scan.js'
+import { SCAN_SRC } from './_scan-src.mjs'
 
 const FFFD = '\uFFFD'
-const SCAN_SRC = fs.readFileSync(new URL('../host/scan.js', import.meta.url), 'utf8')
 
 /** 造一个「盘符 + 坏段 + 相对尾部」的日志路径，正是 GBK 破坏后的形状。 */
 function mojibakePath(rel) {

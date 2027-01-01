@@ -22,6 +22,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { applyAssetFilter, registerOpsRoute } from '../host/http.js'
+import { HTTP_SRC } from './_http-src.mjs'
 import {
   readFeedback, setFeedback, setFeedbackBatch, ackFeedback, clearFeedback, feedbackFilePath,
 } from '../host/feedback.js'
@@ -123,7 +124,7 @@ test('list 筛选：ext / q 大小写不敏感，limit 生效', async () => {
 })
 
 test('listCache 不串味：缓存键必须带全部筛选维度', async () => {
-  const src = await readSrc('host/http.js')
+  const src = HTTP_SRC
   const start = src.indexOf('const cacheKey = JSON.stringify([')
   assert.ok(start > 0, '找不到 list 的 cacheKey 构造')
   const end = src.indexOf('])', start)
@@ -206,7 +207,7 @@ test('getPendingFeedback 纯读：连续两次结果一致，文件不变', asyn
     assert.equal(after, before, '读操作不得改动落盘文件')
 
     // 静态兜底：op 里 getPendingFeedback 分支不能出现写调用
-    const src = await readSrc('host/http.js')
+    const src = HTTP_SRC
     const s = src.indexOf("if (op === 'getPendingFeedback')")
     const e = src.indexOf("if (op === 'ackFeedback')", s)
     assert.ok(s > 0 && e > s, '找不到 getPendingFeedback 分支')

@@ -19,9 +19,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isInside } from '../host/fsutil.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const http = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const http = HTTP_SRC
 
 /** 按大括号配平切出真函数源码。 */
 function sliceFn(src, name) {

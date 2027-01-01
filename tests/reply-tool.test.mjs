@@ -17,6 +17,7 @@ import {
   buildReplyToolDefinition, renderReply, REPLY_TOOL_NAME,
 } from '../host/tools.js'
 import { readFeedback } from '../host/feedback.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 function tmpCase(tag) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `dg-reply-${tag}-`))
@@ -187,7 +188,7 @@ test('T5 前端：高亮口径 = 这批新增 + 终稿 + 上限 3 张', async ()
 })
 
 test('T5 Host：getPendingFeedback 带出批示字段、草稿过滤掉 agent-reply', async () => {
-  const src = fs.readFileSync(new URL('../host/http.js', import.meta.url), 'utf8')
+  const src = HTTP_SRC
   assert.match(src, /replyText: String\(item\.text \?\? ''\)/)
   assert.match(src, /!== 'agent-reply'/, '草稿应过滤 agent-reply')
 })

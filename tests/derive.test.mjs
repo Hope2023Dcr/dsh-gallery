@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeDerivedName, bumpName, pngBufferFrom, imageBufferFrom } from '../host/derive.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -77,7 +78,7 @@ test('imageBufferFrom：空串 / 非图片 / 超大 / 过短 返回 null', () =>
 })
 
 test('粘贴走 imageBufferFrom，裁剪仍走 pngBufferFrom（canvas 必然产出 PNG）', () => {
-  const http = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+  const http = HTTP_SRC
   const pasteAt = http.indexOf("if (op === 'pasteImage')")
   const cropAt = http.indexOf("if (op === 'cropImage')")
   assert.ok(pasteAt > 0 && cropAt > pasteAt, '找不到两个 op 段落')

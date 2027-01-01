@@ -15,10 +15,11 @@ import { fileURLToPath } from 'node:url'
 import { extractOfficeText } from '../host/office-text.js'
 import { renderOfficePreview } from '../host/preview.js'
 import { parseSharedStrings } from '../host/ole-text.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CLIENT = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const HTTP = fs.readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+const HTTP = HTTP_SRC
 
 /** 最小 ZIP 写入器（stored，不压缩）：只为造 docx/xlsx/pptx 夹具。 */
 function makeZip(entries) {

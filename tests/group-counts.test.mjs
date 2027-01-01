@@ -19,11 +19,12 @@ import { fileURLToPath } from 'node:url'
 import { buildGroups } from '../host/groups.js'
 import { registerOpsRoute } from '../host/http.js'
 import { ROUTE } from '../host/constants.js'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
 const scanSrc = fs.readFileSync(path.join(ROOT, 'host', 'scan.js'), 'utf8')
-const httpSrc = fs.readFileSync(path.join(ROOT, 'host', 'http.js'), 'utf8')
+const httpSrc = HTTP_SRC
 
 function summaryOf(n) {
   const cats = ['final', 'input', 'intermediate', 'unknown']

@@ -11,10 +11,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HTTP_SRC } from './_http-src.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = fs.readFileSync(path.join(ROOT, 'client.js'), 'utf8')
-const http = fs.readFileSync(path.join(ROOT, 'host/http.js'), 'utf8')
+const http = HTTP_SRC
 const clip = fs.readFileSync(path.join(ROOT, 'host/clipboard.js'), 'utf8')
 
 /** 按大括号配平切出 client.js 里的真函数（不是复制品）。 */
