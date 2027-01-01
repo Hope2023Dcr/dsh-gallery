@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and render smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run full test suite
+        shell: bash
+        run: node --test tests/*.test.mjs
+      - name: Run client render smoke
+        shell: bash
+        run: node --test tests/client-render-smoke.test.mjs
