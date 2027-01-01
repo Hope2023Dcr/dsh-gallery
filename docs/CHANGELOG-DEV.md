@@ -24,6 +24,7 @@
 - **自检与测试**：`host/refresh-selfcheck.js` 改为合并读取 `http.js` + `host/http/*.js`（口径与拆分前一致）；新增 `tests/_scan-src.mjs` / `tests/_http-src.mjs` 合并源码读取器，相关文本断言测试改用它。
 - **打包**：`package.json` 的 `files` 补 `host/scan/*.js`、`host/http/*.js`（原 `host/*.js` 不含子目录）；`npm pack --dry-run` 确认 13 个子模块全部进包（共 64 文件）。
 - **测试**：全量 743 项 / 735 过 / 0 败 / 8 跳；`client-render-smoke` 通过。
+- **CI 上线**：`.github/workflows/ci.yml`（windows-latest + Node 22，push main / PR / 手动触发，跑全量测试 + smoke）。2027-01-01 20:06 UTC+8 首次运行 `53136118862` 全绿；另配本地 `.git/hooks/pre-push` 双保险。
 
 ## v1.7.6 · 引用资料融合主列表按对话时刻排序 + 全局口径统一 + 自更新通道（更新/稍后/跳过此版本）+ 撤旧版本按钮（2026-12-28，公开版）
 > **【公开版 · 已发布】** npm tag `1.7.6`（2026-12-28，shasum `fa2b9944bfa8c6a672a17dd26ccb960e739ea96d`），GitHub Release `v1.7.6` 与 dsh.so L5 均对应本条代码。
