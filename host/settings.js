@@ -17,6 +17,22 @@ import { arrayOfStrings, numberOr } from './fsutil.js'
  */
 let defaultRootCache = null
 
+/**
+ * 当前实装插件版本号（读自身 package.json，进程内只读一次）。
+ * 供设置面板显示「当前版本」；读不到就返回空串，面板不显示徽标。
+ */
+let pluginVersionCache = null
+export function readPluginVersion() {
+  if (pluginVersionCache !== null) return pluginVersionCache
+  try {
+    const parsed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    pluginVersionCache = typeof parsed?.version === 'string' ? parsed.version : ''
+  } catch {
+    pluginVersionCache = ''
+  }
+  return pluginVersionCache
+}
+
 export function detectDefaultRoot() {
   if (defaultRootCache !== null) return defaultRootCache
 
@@ -234,6 +250,8 @@ export async function readSettingsPayload(config) {
     },
     home: os.homedir(),
     platform: process.platform,
+    // 2027-01-02：设置面板显示「当前版本」用（读自身 package.json）
+    version: readPluginVersion(),
   }
 }
 

@@ -7,6 +7,7 @@
 >
 > | 公开版本 | 打包日期 | npm shasum |
 > |---|---|---|
+> | `1.7.8` | 2027-01-02 | `a6d9e560369fdda13ec39b205b1ae7e6acedd343` |
 > | `1.7.7` | 2027-01-02 | `f0af33ca7d9d3a838767460a7052252ad434059b` |
 > | `1.7.6` | 2026-12-28 | `fa2b9944bfa8c6a672a17dd26ccb960e739ea96d` |
 > | `1.7.5` | 2026-12-26 | `51a3208620ddf81d010e60829a493c576c562018` |
@@ -16,6 +17,15 @@
 > | `1.7.1` / `1.7.0` 及更早 | 2026-12-04 / 12-03 | 见历史发版资料 |
 >
 > 本文件保留 `1.7.0` 及更早条目以便对照；下方日期号条目均为本地开发记录，不单独发版。
+
+## 2027.01.02 · 发布 1.7.8（设置面板显示当前版本号 + 侧栏更新胶囊对比度修复）
+> **【公开版 · 已发布】** npm `latest` = `1.7.8`（2027-01-02，shasum `a6d9e560369fdda13ec39b205b1ae7e6acedd343`），GitHub tag / Release `v1.7.8` 对应本条代码。
+
+- **背景**：1.7.6 自更新通道的侧栏「更新」胶囊，底色用了宿主品牌色变量（深蓝）压在硬编码深色的侧栏按钮 `#2a2f38` 上，对比度接近 0（老板实测看不见，截屏放大后才看清）。设置面板也一直没有地方看当前版本号。
+- **侧栏胶囊修复**：`client.js` 的 `.dg-openMark` 改浅色硬编码（文字 `#c3d4ff` / 底 `rgba(143,176,255,0.30)`），失败态改 `#ffc1c1` / `rgba(255,122,122,0.28)`；`.dg-openDot` 改 `#9db8ff`，失败态 `#ff8a8a`。
+- **设置面板版本号**：`host/settings.js` 新增 `readPluginVersion()`（读自身 `package.json`，进程内缓存一次），`readSettingsPayload()` 返回 `version`；`client.js` 设置面板标题旁渲染 `vX.Y.Z` 小徽标（`data-gallery-settings-version`；老 host 不返回 `version` 时不渲染），中英文案 `settingsVersion`。
+- **测试**：新增 `tests/settings-version.test.mjs` 3 项；全量 746 / 738 过 / 0 败 / 8 跳；`hooks-tdz` / `client-render-smoke` 通过。
+- **发版**：`G:\DSH产出\2027-01-02-releases-1.7.8\`；tgz 1,097,615 B / `a6d9e560…` / 65 文件；zip 1,127,643 B / `7c2c3d9f…` / 65 文件；公开版条目见 `CHANGELOG.md` 的 `v1.7.8`。
 
 ## 2027.01.02 · 发布 1.7.7（拆分收口：scan/http 子模块 + CI 上 npm）
 > **【公开版 · 已发布】** npm `latest` = `1.7.7`（2027-01-02，shasum `f0af33ca7d9d3a838767460a7052252ad434059b`），GitHub tag / Release `v1.7.7` 与 dsh.so L5 对应本条代码。零功能变化。

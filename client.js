@@ -1623,6 +1623,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       groupHideIntermediate: '隐藏中间产物 {n}',
       // 设置面板
       settingsTitle: '设置产出根目录',
+      settingsVersion: '当前版本',
       rootLabel: '产出根目录',
       rootsLabel: '扫描目录（{count} 个）',
       rootAddPlaceholder: '输入要新增的目录绝对路径，如 D:\\输出',
@@ -2229,6 +2230,7 @@ async function encodeMaskPngBytes(imageData, width, height) {
       groupHideIntermediate: 'Hide interim files ({n})',
       // Settings panel
       settingsTitle: 'Output root folder',
+      settingsVersion: 'Current version',
       rootLabel: 'Output root',
       rootsLabel: 'Scan folders ({count})',
       rootAddPlaceholder: 'Absolute path to add, e.g. D:\\outputs',
@@ -3050,6 +3052,13 @@ async function encodeMaskPngBytes(imageData, width, height) {
   background: var(--dsw-alias-bg-layer-2);
 }
 .dg-settingsTitle { flex: 1 1 auto; font-size: 13px; font-weight: 600; }
+.dg-settingsVersion {
+  flex: 0 0 auto; padding: 0 6px; border-radius: 9px;
+  font-size: 10.5px; line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 12%, transparent);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .dg-settingsBody { padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
 .dg-field { display: flex; flex-direction: column; gap: 6px; }
 .dg-fieldHead { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
@@ -4679,19 +4688,20 @@ async function encodeMaskPngBytes(imageData, width, height) {
 .dg-openMark {
   position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
   padding: 0 6px; border-radius: 9px; font-size: 10.5px; line-height: 17px; font-weight: 500;
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 13%, transparent);
-  color: var(--dsw-alias-brand-primary, #4d6bfe);
+  /* 侧栏按钮底色硬编码为深色（#2a2f38），这里必须用浅色硬编码，不能跟宿主品牌色走 */
+  background: rgba(143, 176, 255, 0.30);
+  color: #c3d4ff;
   white-space: nowrap; pointer-events: none;
 }
 .dg-openMark[data-gallery-update-pill="failed"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d83931) 13%, transparent);
-  color: var(--dsw-alias-state-error-primary, #d83931);
+  background: rgba(255, 122, 122, 0.28);
+  color: #ffc1c1;
 }
 .dg-openDot {
   position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%;
-  background: var(--dsw-alias-brand-primary, #4d6bfe); pointer-events: none;
+  background: #9db8ff; pointer-events: none;
 }
-.dg-openDot[data-gallery-update-dot="failed"] { background: var(--dsw-alias-state-error-primary, #d83931); }
+.dg-openDot[data-gallery-update-dot="failed"] { background: #ff8a8a; }
 /* 自更新提示条（面板顶部） */
 .dg-updBanner {
   display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
@@ -11072,6 +11082,14 @@ function AnnotationLayer({ t, annotations, onAdd, onRemove, active, dragging, fr
         }, [
           h('div', { className: 'dg-settingsHead', key: 'head' }, [
             h('span', { className: 'dg-settingsTitle', key: 'title' }, t('settingsTitle')),
+            info === null || typeof info.version !== 'string' || info.version === ''
+              ? null
+              : h('span', {
+                  className: 'dg-settingsVersion',
+                  key: 'version',
+                  'data-gallery-settings-version': info.version,
+                  title: t('settingsVersion'),
+                }, 'v' + info.version),
             h('button', {
               type: 'button', className: 'dg-btn', key: 'close',
               'aria-label': t('close'),
