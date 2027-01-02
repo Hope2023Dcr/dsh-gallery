@@ -6,6 +6,41 @@
 
 > npm 上另有 4 个历史补丁版本未单独建 Release（0.8.5、0.8.7、0.10.7、1.6.4），可在 npm 版本页或 docs/CHANGELOG-DEV.md 查阅。
 
+## v1.7.7 · 2027-01-02
+
+> 发布日：2027-01-02　｜　上一个线上版本：`1.7.6`（npm shasum `fa2b9944bfa8c6a672a17dd26ccb960e739ea96d`）
+> 这一版是 `1.7.6` 的直连增量：**纯重构 + 工程设施，零功能变化**。
+> **本次公开版本：`1.7.7`**
+
+### 一句话
+
+把两个大文件按职责拆成子模块（`host/scan.js` 154 KB → 4 个、`host/http.js` 166 KB → 11 个），行为与对外接口不变；补上 GitHub Actions CI（Node 24 / 26）与本地 pre-push 双保险；`files` 清单补齐 13 个子模块。
+
+### 一、大文件拆分（行为零变化）
+
+- `host/scan.js`（154,777 B / 3,082 行）拆为入口 + `host/scan/walk.js`（目录遍历与扩展名分派）、`host/scan/classify.js`（分类与标签判定）、`host/scan/index-cache.js`（会话索引与磁盘缓存）；入口保留原 28 个导出名。
+- `host/http.js`（166,451 B / 3,511 行）拆为入口 + `host/http/shared.js`、`search.js`、`derived.js`、`media-route.js`、`ops-list.js`、`ops-export.js`、`ops-settings.js`、`ops-labels.js`、`ops-delete.js`、`ops-media.js`；6 个 op 域依次分派、未认领仍回 `unknown-op`，原导出名全部再导出。
+- `host/refresh-selfcheck.js` 改为合并读取入口 + 子模块（自检口径不变）。
+- `package.json` 的 `files` 补 `host/scan/*.js`、`host/http/*.js`（原 `host/*.js` 不含子目录）。
+
+### 二、CI 与自检
+
+- 新增 `.github/workflows/ci.yml`：push main / PR / 手动触发，windows-latest + Node 24 / 26 矩阵，跑全量测试 + `client-render-smoke`。
+- 新增 `tests/_scan-src.mjs` / `tests/_http-src.mjs` 源码合并读取器，文本断言测试改用它。
+
+### 三、12 月 5 个修复场景复测
+
+5 个真实会话（含 2 个带抓图目录卡的）× 当前对话 / 全局双视图，与 `v1.7.6` 源码逐字段比对一致：全局当前对话组素材数 = 当前对话视图素材数（69 / 197 / 1 / 23 / 97）、组内前 60 条明细顺序一致、目录卡照常下发、全局分组含当前对话组并挂目录卡；`renderBatchFolders` 定义唯一且在 `if (useGroups)` 之外。
+
+### 装上之后
+
+- 本版改了 Host（`host/scan.js`、`host/http.js` 及新增的 `host/scan/`、`host/http/` 子目录），**必须彻底退出 DSH（含托盘）再打开**，只按 Ctrl+R 不生效。
+- 无数据迁移、无缓存版本变更；行为与 1.7.6 相同。
+
+### 测试
+
+全量 **743 项 / 735 通过 / 0 失败 / 8 跳过**；`client-render-smoke` 通过；发布前自检 `check-177.py` 全 PASS。
+
 ## v1.7.6 · 2026-12-28
 
 > 发布日：2026-12-28　｜　上一个线上版本：`1.7.5`（npm shasum `51a3208620ddf81d010e60829a493c576c562018`）

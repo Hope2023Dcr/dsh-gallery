@@ -7,6 +7,7 @@
 >
 > | 公开版本 | 打包日期 | npm shasum |
 > |---|---|---|
+> | `1.7.7` | 2027-01-02 | `f0af33ca7d9d3a838767460a7052252ad434059b` |
 > | `1.7.6` | 2026-12-28 | `fa2b9944bfa8c6a672a17dd26ccb960e739ea96d` |
 > | `1.7.5` | 2026-12-26 | `51a3208620ddf81d010e60829a493c576c562018` |
 > | `1.7.4` | 2026-12-21 | `c5dd47fe11ddeb6fdb7f0a92b51ce5fb44fdaa1c` |
@@ -16,15 +17,24 @@
 >
 > 本文件保留 `1.7.0` 及更早条目以便对照；下方日期号条目均为本地开发记录，不单独发版。
 
-## 2027.01.01 · 大文件拆分：host/scan.js 与 host/http.js 按职责拆子模块（本地）
-> **【本地 · 未发布】** 纯搬家重构，行为零变化；对外导出名与接口保持不变。
+## 2027.01.02 · 发布 1.7.7（拆分收口：scan/http 子模块 + CI 上 npm）
+> **【公开版 · 已发布】** npm `latest` = `1.7.7`（2027-01-02，shasum `f0af33ca7d9d3a838767460a7052252ad434059b`），GitHub tag / Release `v1.7.7` 与 dsh.so L5 对应本条代码。零功能变化。
+
+- **内容**：即 2027.01.01 拆分的收口发布——`host/scan.js` 拆 4 个文件、`host/http.js` 拆 11 个文件、`files` 补两个子目录、CI 上线；公开版条目见 `CHANGELOG.md` 的 `v1.7.7`。
+- **CI 矩阵**：`.github/workflows/ci.yml` 的 Node 从单一 `22` 改成矩阵 `[24, 26]`（对齐宿主 `engines: ^24.22.3 || >=26.13.1`）；本版为首次两栏运行。
+- **5 场景复测**（补齐 2027-001 纪要第三道关）：5 个真实会话（`6a102251` 69 条 / `ab53827a` 197 条，均带抓图目录卡；`8ab52234` 1 条；`ca163dc5` 23 条；`e35dc641` 97 条）× 当前对话 / 全局双视图，与 `v1.7.6` tag 源码输出逐字段一致；24 项断言全过（素材数一致、前 60 条 relPath 顺序一致、目录卡下发、`renderBatchFolders` 定义唯一且在 `if (useGroups)` 外）。
+- **测试**：743 / 735 过 / 0 败 / 8 跳；`client-render-smoke` 通过；`npm pack` 解压核对 13 个子模块齐全（64 文件）；临时目录 `npm install` 安装 tgz 后真实加载 `scan.js`/`http.js` + 自检通过。
+- **发版资料**：`G:\DSH产出\2027-01-02-releases-1.7.7\`。
+
+## 2027.01.01 · 大文件拆分：host/scan.js 与 host/http.js 按职责拆子模块（已随 1.7.7 发布）
+> **【已随 1.7.7 发布（2027-01-02）】** 纯搬家重构，行为零变化；对外导出名与接口保持不变。
 
 - **scan.js 拆分**（原 154,777 B / 3,082 行 → 入口 87,059 B / 1,597 行）：`scan/walk.js`（目录遍历与扩展名分派）、`scan/classify.js`（分类与标签判定）、`scan/index-cache.js`（会话索引与磁盘缓存）；`host/scan.js` 只留入口与再导出，原 28 个导出名全保留。
 - **http.js 拆分**（原 166,451 B / 3,511 行 → 入口 2,801 B / 61 行）：按 op 域拆成 `http/shared.js`（缓存/去重/共享工具）、`http/search.js`、`http/derived.js`、`http/media-route.js`、`http/ops-list.js`、`http/ops-export.js`、`http/ops-settings.js`、`http/ops-labels.js`、`http/ops-delete.js`、`http/ops-media.js`；入口按序调用 6 个 `handle*Ops`，未认领仍回 `unknown-op`，原导出名全部再导出。
 - **自检与测试**：`host/refresh-selfcheck.js` 改为合并读取 `http.js` + `host/http/*.js`（口径与拆分前一致）；新增 `tests/_scan-src.mjs` / `tests/_http-src.mjs` 合并源码读取器，相关文本断言测试改用它。
 - **打包**：`package.json` 的 `files` 补 `host/scan/*.js`、`host/http/*.js`（原 `host/*.js` 不含子目录）；`npm pack --dry-run` 确认 13 个子模块全部进包（共 64 文件）。
 - **测试**：全量 743 项 / 735 过 / 0 败 / 8 跳；`client-render-smoke` 通过。
-- **CI 上线**：`.github/workflows/ci.yml`（windows-latest + Node 22，push main / PR / 手动触发，跑全量测试 + smoke）。2027-01-01 20:06 UTC+8 首次运行 `53136118862` 全绿；另配本地 `.git/hooks/pre-push` 双保险。
+- **CI 上线**：`.github/workflows/ci.yml`（windows-latest + Node 22，push main / PR / 手动触发，跑全量测试 + smoke）。2027-01-01 20:06 UTC+8 首次运行 `53136118862` 全绿；另配本地 `.git/hooks/pre-push` 双保险。1.7.7 发布时矩阵改为 Node 24 / 26。
 
 ## v1.7.6 · 引用资料融合主列表按对话时刻排序 + 全局口径统一 + 自更新通道（更新/稍后/跳过此版本）+ 撤旧版本按钮（2026-12-28，公开版）
 > **【公开版 · 已发布】** npm tag `1.7.6`（2026-12-28，shasum `fa2b9944bfa8c6a672a17dd26ccb960e739ea96d`），GitHub Release `v1.7.6` 与 dsh.so L5 均对应本条代码。
